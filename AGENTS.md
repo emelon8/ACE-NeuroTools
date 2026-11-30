@@ -62,6 +62,16 @@ Not core; these may change more fluidly with normal review:
      one PR against `main`.
    - Maintainers merge.
    - Ask before pushing, opening PRs or filing issues.
+7. **Keep work small, with manual review.** This applies to all work, including
+   code, tests, docs and proposals.
+   - Split work into small, manageable chunks that are easy to understand. Limit
+     each one to a single function, module or topic where possible. Plan the
+     split before you start, and split the work again if a chunk gets too big.
+   - Give each chunk its own branch and PR, following rule 6. Include the tests,
+     docs and changelog entry it needs. Avoid depending on other chunks; if you
+     can't, list them in the PR.
+   - A person must manually review every chunk before it is merged. Automated
+     checks and AI reviews help, but never replace that review.
 
 ## GUI conventions
 
