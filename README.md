@@ -96,8 +96,8 @@ See [naming and acquisition formats](docs/guides/calcium_imaging.md#naming-and-a
 
 ## Development and testing
 
-Tests generate small synthetic inputs. `tests/data/sample_recording/` is not a
-bundled dataset, and `scripts/create_test_data.py` is an unimplemented hook.
+Tests generate small synthetic inputs; `tests/data/sample_recording/` is not a
+bundled dataset.
 The ordinary suite does not establish that a complete acquired recording analysis
 works on every computer. In the prepared analysis environment:
 

@@ -83,6 +83,9 @@ published yet; a lab channel and scoped publishing credential must be configured
 ### Added
 - **Olympus edition** capabilities merged from `ace-neurotools-olympus-edition`: master CLI (`ace-neuro` console script), `python -m aceneurotools.init` project bootstrap, compute and stats pipelines (`pipelines.compute`, `pipelines.stats`), miniscope pipeline results and projections helpers, multimodal stats stack (lab config, stats config/loader, coherence, scatter, signal utilities), ephys loader, shared plotting and signal-processing helpers, and example `configs/*.json` plus `run_stats.bat` for Windows stats runs.
 
+### Removed
+- `scripts/create_test_data.py`, a placeholder that only raised `NotImplementedError`.
+
 ### Changed
 - Keep the install guide to user steps; package-channel status and lock
   platform coverage now live on the packaging page.
