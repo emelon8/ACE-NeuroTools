@@ -7,8 +7,8 @@ detection.  It performs only the operations required to produce two
 time-aligned signals at the miniscope frame rate:
 
 1. Build a :class:`~aceneurotools.calcium_imaging.calcium_imaging_data_manager.CalciumImagingDataManager`
-   with ``auto_import_data=False`` to read frame-rate metadata and TTL events
-   without loading any movie files.
+   with ``auto_import_data=False``, then read the recording's frame rate
+   without loading any movie files. A missing or invalid rate is an error.
 2. Run :class:`~aceneurotools.pipelines.ephys.EphysPipeline` in silent mode to
    load and filter one (or two) ephys channels.
 3. Synchronise timestamps via
@@ -90,7 +90,8 @@ def load_for_stats(
 
     Raises:
         :class:`~aceneurotools.shared.exceptions.PipelineExecutionError` on any
-        loading or synchronisation failure.
+        loading or synchronisation failure, including a missing or invalid
+        frame rate.
     """
     if freq_range is None:
         freq_range = [0.5, 4.0]
@@ -107,7 +108,6 @@ def load_for_stats(
             auto_import_data=False,
             filenames=[],
         )
-        fr: float = float(miniscope_dm.fr) if hasattr(miniscope_dm, "fr") and miniscope_dm.fr else 30.0
     except Exception as exc:
         raise PipelineExecutionError(
             f"Failed to create CalciumImagingDataManager for line {line_num}.",
@@ -116,6 +116,7 @@ def load_for_stats(
             project_path=project_path,
             hint="Ensure the miniscope metadata files exist in the data directory.",
         ) from exc
+    fr = _load_frame_rate(miniscope_dm, line_num, project_path, "stats_loader_frame_rate")
 
     # 2. Load ephys via the ephys-layer loader (no pipelines/ import needed)
     try:
@@ -220,6 +221,11 @@ def load_for_stats_two_channels(
     Returns:
         ``(ch1, ch2, miniscope_dm, fr)`` — both channel signals are
         downsampled to the miniscope frame rate using the same TTL indices.
+
+    Raises:
+        :class:`~aceneurotools.shared.exceptions.PipelineExecutionError` on any
+        loading or synchronisation failure, including a missing or invalid
+        frame rate.
     """
     if freq_range is None:
         freq_range = [0.5, 4.0]
@@ -236,7 +242,6 @@ def load_for_stats_two_channels(
             auto_import_data=False,
             filenames=[],
         )
-        fr = float(miniscope_dm.fr) if hasattr(miniscope_dm, "fr") and miniscope_dm.fr else 30.0
     except Exception as exc:
         raise PipelineExecutionError(
             f"Failed to create CalciumImagingDataManager for line {line_num}.",
@@ -245,6 +250,7 @@ def load_for_stats_two_channels(
             project_path=project_path,
             hint="Ensure the miniscope metadata files exist in the data directory.",
         ) from exc
+    fr = _load_frame_rate(miniscope_dm, line_num, project_path, "stats_loader_two_ch_frame_rate")
 
     # Load both channels from the recording block in a single disk read.
     try:
@@ -361,6 +367,29 @@ def load_calcium_signal(
     signal: np.ndarray = data[npz_key]
     miniscope_dm.mean_fluorescence_dict = data  # type: ignore[attr-defined]
     return signal
+
+
+def _load_frame_rate(
+    miniscope_dm: CalciumImagingDataManager,
+    line_num: int,
+    project_path: Path,
+    stage: str,
+) -> float:
+    """Return the recording's own frame rate, or stop before ephys is loaded."""
+    try:
+        return miniscope_dm.load_frame_rate()
+    except Exception as exc:
+        raise PipelineExecutionError(
+            f"Could not read the frame rate for line {line_num}: {exc}",
+            stage=stage,
+            line_num=line_num,
+            project_path=project_path,
+            hint=(
+                "Check the frame rate in the recording's metadata (UCLA) or its clock files (ONIX). "
+                "If another camera's files are in the folder, set 'calcium imaging directory' "
+                "to the miniscope's own folder."
+            ),
+        ) from exc
 
 
 def _downsample_channels(channels: list[Channel], indices: np.ndarray, fr: float) -> None:

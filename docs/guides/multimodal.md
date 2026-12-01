@@ -137,3 +137,31 @@ that missing synchronization data has been recovered correctly.
 
 For GUI runs, review both input lists and the enabled alignment/event options.
 Results stay in separate `.ace-runs` folders. See [the workbench guide](../gui.md).
+
+### Frame rate in study statistics
+
+The coherence and scatter statistics use each recording's own frame rate to
+align signals, select time windows and calculate frequencies. They never assume
+30 fps:
+
+- **UCLA:** the rate is `frameRate` in the recording's `metaData.json`.
+- **ONIX:** the rate is measured from the frame times, using the clock speed in
+  `start-time_*_miniscope.csv`. That clock speed is also used for the frame times.
+
+If the rate is missing or invalid, that experiment is skipped. The message and
+the run log give the reason. An experiment is also skipped if:
+
+- an ONIX recording's clock speed is missing, or its frame times can't give a rate
+- UCLA `metaData.json` files in the recording folder, including its subfolders,
+  have different rates. This can happen when a behavior camera is saved with the
+  miniscope. Set `calcium imaging directory` in `experiments.csv` to the
+  miniscope's own folder.
+
+If two cameras have the same rate, ACE can't detect that both are present. Check
+the metadata, because `frameRate` might not match the real rate.
+
+**Earlier results:** before this change, these statistics always used 30 fps.
+ONIX frame times always assumed a 250 MHz clock. Recheck coherence and scatter
+results from recordings with a different frame rate or ONIX clock speed.
+The mean-fluorescence files don't use the frame rate, so this fix alone doesn't
+require making them again.

@@ -20,7 +20,7 @@ Many differences between acquisition setups are handled without changing Python 
 |-------------|-----------------|
 | Raw data layout under a shared root | `data_path` + columns in `experiments.csv` (e.g. **ephys directory**, **calcium imaging directory**) |
 | Per-session analysis choices | `analysis_parameters.csv` and kwargs to `run()` (see [Getting started](../getting_started.md) parameter precedence) |
-| Imaging frame rate and file layout | Miniscope **metadata** (e.g. `frameRate`, paths to movies). TTL gap logic scales with `frameRate` when present (see [Multimodal integration](multimodal.md#ttl-synchronization-and-gap-detection)) |
+| Imaging frame rate and file layout | Miniscope **metadata** (e.g. `frameRate`, paths to movies). Study statistics need `frameRate`. UCLA gap repair uses it to estimate missing pulses, but the 65 ms threshold for finding gaps doesn't change (see [Multimodal integration](multimodal.md#ttl-synchronization-and-gap-detection)) |
 | Headless / cluster runs | `headless=True` and the same kwargs you would use locally |
 
 If your files match an existing **on-disk pattern** already recognized by the library, the factory will pick the right manager automatically (see Step 2).
@@ -36,6 +36,7 @@ The library uses **abstract base classes** and a **registry + factory** pattern:
 - **Subclass** `MiniscopeDataManager` for your miniscope export format (see [Miniscope API](../api/miniscope.md) and the `aceneurotools.miniscope` package).
 - Implement **`can_handle(directory)`** so the factory chooses your class when it sees your folder layout.
 - Implement **`_get_miniscope_metadata`**, **`_get_timestamps`**, **`_get_movies`**, and (as needed) **`sync_timestamps`** — the exact split depends on whether you rely on **TTL sync**, **native hardware clocks**, or something else.
+- **Frame rate for study statistics:** include a positive **`frameRate`** (Hz) in what **`_get_miniscope_metadata`** returns. If your format calculates it another way, such as from frame times, override **`load_frame_rate()`**. It must set `self.fr` and `self.metadata['frameRate']`, return the rate without loading the movie, and raise an error instead of assuming a rate. `OnixMiniscopeDataManager.load_frame_rate` is an example; `UCLADataManager.load_frame_rate` also stops if metadata files disagree.
 - Registration happens automatically when the subclass is defined (`__init_subclass__` adds it to the registry).
 - Entry point: **`MiniscopeDataManager.create(...)`** walks registered subclasses until `can_handle` returns true.
 
@@ -57,7 +58,7 @@ For **ephys + miniscope** runs, your managers should agree on:
 
 1. **Time base** — Calcium frame times and ephys `channel.time_vector` must be comparable (e.g. both in seconds from recording start, or both aligned to a common clock).
 2. **Sync events** — `get_sync_timestamps` should return times of **pulses that correspond to frames** (or your documented convention), so gap detection and index mapping stay meaningful.
-3. **Frame rate in metadata** — Supply **`frameRate`** where possible so TTL gap thresholds stay **rate-adaptive** rather than assuming a fixed Hz.
+3. **Frame rate in metadata** — Supply **`frameRate`**. Study statistics need it and stop without it. UCLA gap repair uses it to estimate how many pulses are missing. The threshold for finding a gap doesn't change with the frame rate: it's always 65 ms.
 
 Details and defaults are documented under [TTL synchronization and gap detection](multimodal.md#ttl-synchronization-and-gap-detection).
 
