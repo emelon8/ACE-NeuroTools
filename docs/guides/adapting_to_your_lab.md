@@ -20,7 +20,7 @@ Many differences between acquisition setups are handled without changing Python 
 |-------------|-----------------|
 | Raw data layout under a shared root | `data_path` + columns in `experiments.csv` (e.g. **ephys directory**, **calcium imaging directory**) |
 | Per-session analysis choices | `analysis_parameters.csv` and kwargs to `run()` (see [Getting started](../getting_started.md) parameter precedence) |
-| Imaging frame rate and file layout | Miniscope **metadata** (e.g. `frameRate`, paths to movies). Study statistics need `frameRate`. UCLA gap repair uses it to estimate missing pulses, but the 65 ms threshold for finding gaps doesn't change (see [Multimodal integration](multimodal.md#ttl-synchronization-and-gap-detection)) |
+| Imaging frame rate and file layout | Miniscope **metadata** (e.g. `frameRate`, paths to movies). Study statistics need `frameRate`. UCLA alignment uses it to find gaps and estimate missing pulses, and stops without it (see [Multimodal integration](multimodal.md#ttl-synchronization-and-gap-detection)) |
 | Headless / cluster runs | `headless=True` and the same kwargs you would use locally |
 
 If your files match an existing **on-disk pattern** already recognized by the library, the factory will pick the right manager automatically (see Step 2).
@@ -58,7 +58,7 @@ For **ephys + miniscope** runs, your managers should agree on:
 
 1. **Time base** — Calcium frame times and ephys `channel.time_vector` must be comparable (e.g. both in seconds from recording start, or both aligned to a common clock).
 2. **Sync events** — `get_sync_timestamps` should return times of **pulses that correspond to frames** (or your documented convention), so gap detection and index mapping stay meaningful.
-3. **Frame rate in metadata** — Supply **`frameRate`**. Study statistics need it and stop without it. UCLA gap repair uses it to estimate how many pulses are missing. The threshold for finding a gap doesn't change with the frame rate: it's always 65 ms.
+3. **Frame rate in metadata** — Supply **`frameRate`**. Study statistics need it and stop without it. UCLA alignment also stops without it. It uses the rate to find gaps (more than 1.95 frames between pulses) and estimate how many pulses are missing.
 
 Details and defaults are documented under [TTL synchronization and gap detection](multimodal.md#ttl-synchronization-and-gap-detection).
 
