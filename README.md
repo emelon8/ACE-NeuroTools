@@ -96,8 +96,7 @@ See [naming and acquisition formats](docs/guides/calcium_imaging.md#naming-and-a
 
 ## Development and testing
 
-Tests generate small synthetic inputs; `tests/data/sample_recording/` is not a
-bundled dataset.
+Tests generate small synthetic inputs; no recording dataset is bundled.
 The ordinary suite does not establish that a complete acquired recording analysis
 works on every computer. In the prepared analysis environment:
 

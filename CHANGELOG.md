@@ -83,9 +83,6 @@ published yet; a lab channel and scoped publishing credential must be configured
 ### Added
 - **Olympus edition** capabilities merged from `ace-neurotools-olympus-edition`: master CLI (`ace-neuro` console script), `python -m aceneurotools.init` project bootstrap, compute and stats pipelines (`pipelines.compute`, `pipelines.stats`), miniscope pipeline results and projections helpers, multimodal stats stack (lab config, stats config/loader, coherence, scatter, signal utilities), ephys loader, shared plotting and signal-processing helpers, and example `configs/*.json` plus `run_stats.bat` for Windows stats runs.
 
-### Removed
-- `scripts/create_test_data.py`, a placeholder that only raised `NotImplementedError`.
-
 ### Changed
 - Keep the install guide to user steps; package-channel status and lock
   platform coverage now live on the packaging page.
@@ -93,6 +90,9 @@ published yet; a lab channel and scoped publishing credential must be configured
 - Renamed the optional path-fallback environment variable from `ACE_NEURO_DATA` to `ACE_NEUROTOOLS_DATA` (hard cutover, no backward-compat shim). HPC submit scripts, shell profiles, and CI configuration that previously exported `ACE_NEURO_DATA` must be updated.
 - Resolved env-var docstring contradiction in `src/aceneurotools/shared/paths.py` and `src/aceneurotools/shared/experiment_data_manager.py`: both now correctly document `ACE_NEUROTOOLS_DATA` as a last-resort default for HPC submit scripts (no `.env` lookup).
 - Documentation cleanup: consistent install instructions, license/authorship placeholders, reduced duplicate README content, new `examples/` and `scripts/` helpers, expanded API reference (multimodal, ephys processors, config helpers).
+
+### Removed
+- `scripts/create_test_data.py`, a placeholder that only raised `NotImplementedError`.
 
 ## [0.1.0] - 2024-03-16
 
