@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, TypeVar, cast
@@ -248,6 +249,21 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
         or whether each file is converted separately.
 
         If 'filenames' is None, the method will attempt to load filenames from self.movieFilePaths.
+
+        If 'metadata_convert' is True, each metaData.json that has an animalID is also combined with
+        the one in its Miniscope folder, if there is one, and saved as metaDataTif.json next to the
+        miniscope's file. Recordings without such a file, such as ONIX, only have their movies converted.
+        An existing metaDataTif.json is kept if its contents are the same, so a recording can be
+        converted to more than one type. No metadata is saved if every movie fails.
+
+        Original files are never changed. Metadata and output names are checked before anything is
+        written, except '.mmap' names, which CaImAn chooses when it saves. An existing '.mmap' output
+        can be replaced.
+
+        Raises:
+            FileExistsError: An output file already exists (except identical metadata), or two outputs
+                are the same file.
+            DataFormatError: The metadata can't be converted, for example because frameRate is missing.
         """
         print("Converting movies...")
         original_filenames = filenames  # Preserve the original argument
@@ -264,8 +280,44 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
         # Use the first filename as a basis for the new filename.
         base_new_filename = os.path.splitext(filenames_list[0])[0]
 
+        # Check the metadata and every output before writing anything.
+        use_loaded_movie = hasattr(self, 'movie') and original_filenames is None
+        if use_loaded_movie or join_movies:
+            outputs = [f"{base_new_filename}{new_file_type}"]
+        else:
+            filenames_list = [self._resolve_movie_path(filename) for filename in filenames_list]
+            outputs = [f"{os.path.splitext(filename)[0]}{new_file_type}" for filename in filenames_list]
+        # Find where CaImAn will save each movie. For a name without a folder, this can create
+        # CaImAn's empty temporary folder, but no files.
+        outputs = [cm.paths.fn_relocated(output) for output in outputs]
+        metadata_outputs = self._convert_metadata() if metadata_convert else {}
+        # Keep identical metadata from an earlier conversion, for example to another file type.
+        metadata_outputs = {
+            path: contents for path, contents in metadata_outputs.items()
+            if not (path.is_file() and path.read_bytes().splitlines() == contents.encode().splitlines())
+        }
+        seen: set[str] = set()
+        for output in [*outputs, *map(str, metadata_outputs)]:
+            if os.path.lexists(output):
+                message = f"Nothing was converted because this file already exists: {output}"
+                if output not in outputs:
+                    message += (
+                        " (its contents are different). An earlier version may have saved the wrong frame rate in it."
+                        " Move or rename it, then convert again. To leave it as it is and convert only the movies,"
+                        " pass metadata_convert=False."
+                    )
+                raise FileExistsError(message)
+            # Different paths can be the same file. normcase only ignores case on Windows,
+            # but macOS usually ignores it too.
+            same_file = os.path.normcase(os.path.realpath(output))
+            if sys.platform == 'darwin':
+                same_file = same_file.casefold()
+            if same_file in seen:
+                raise FileExistsError(f"Nothing was converted because two outputs are the same file: {output}")
+            seen.add(same_file)
+
         # If self.movie exists and no filenames were explicitly provided, use the existing movie.
-        if hasattr(self, 'movie') and original_filenames is None:
+        if use_loaded_movie:
             new_filename = f"{base_new_filename}{new_file_type}"
             self.movie.save(new_filename, compress=0)
         else:
@@ -282,10 +334,6 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                 # Convert each movie separately.
                 for filename in filenames_list:
                     try:
-                        # If the file doesn't exist, assume it might be in a default Miniscope directory.
-                        if not os.path.isfile(filename):
-                            default_dir = os.path.join(self.metadata.get('calcium imaging directory', ''), 'Miniscope') if self.metadata else ''
-                            filename = os.path.join(default_dir, str(filename))
                         movie = cm.load(filename)
                         new_filename = f"{os.path.splitext(filename)[0]}{new_file_type}"
                         movie.save(new_filename, compress=0)
@@ -293,52 +341,72 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                         print(f"Error converting movie '{filename}': {e}")
                         error_videos.append(filename)
 
-        if metadata_convert:
-            self._meta_data_converter()
+        if len(error_videos) < len(filenames_list):
+            for path, contents in metadata_outputs.items():
+                with open(path, 'x') as file:  # 'x' never replaces a file
+                    file.write(contents)
+        elif metadata_outputs:
+            print("No metadata was saved because no movies were converted.")
 
         if error_videos:
             print(f"ERRORS with: {error_videos}")
             print("Consider investigating")
 
 
-    def _meta_data_converter(self) -> None:
-        """Convert and merge metadata from multiple JSON files.
+    def _resolve_movie_path(self, filename: str) -> str:
+        """Return filename if it exists; otherwise look for it in the default Miniscope folder."""
+        if os.path.isfile(filename):
+            return filename
+        default_dir = os.path.join(self.metadata.get('calcium imaging directory', ''), 'Miniscope') if self.metadata else ''
+        return os.path.join(default_dir, str(filename))
 
-        Creates a unified metaDataTif.json file combining animal ID, frame rate,
-        date, and original metadata from multiple source files.
+    def _convert_metadata(self) -> dict[Path, str]:
+        """Return the path and contents of each new metaDataTif.json, without writing it.
+
+        Each one combines the animal ID, frame rate, date and original metadata.
         """
-        fileExts = self._find_metadata_paths()
-        for fileExt in fileExts:
-            with open(fileExt) as f:
-                data = json.loads(f.read())
-                if 'animalID' in data:
-                    ext = fileExt.replace('\\metaData.json', '\\Miniscope\\metaData.json')
-                    animalID = data['animalID']
-                    timeStamp = data['recordingStartTime']
-                    year = str(timeStamp['year'])
-                    month = str('%02d' % timeStamp['month'])
-                    day = str('%02d' % timeStamp['day'])
-                    second = str('%02d' % timeStamp['second'])
-                    minute = str('%02d' % timeStamp['minute'])
-                    hour = str('%02d' % timeStamp['hr'])
-                    date = year + month + day + '_' + hour + minute + second
-                    with open(ext) as d:
-                        data2 = json.loads(d.read())
-                        if 'frameRate' in data2:
-                            try:
-                                frameRate = float(data2['frameRate'])
-                            except (ValueError, KeyError):
-                                frameRate = 30.0
-                        else:
-                            frameRate = 30.0
-                        jdict = {'origin': animalID, 'fps': frameRate, 'date': date,
-                                    'orig_meta': [data, data2]}
-                        jsonFile = json.dumps(jdict, indent=4)
-                        newFileName = ext.replace('\\metaData.json', '\\metaDataTif.json')
-                        n = open(newFileName, 'w')
-                        n.write(jsonFile)
-                        n.close()
-
+        outputs: dict[Path, str] = {}
+        for source in map(Path, self._find_metadata_paths()):
+            if source.name != 'metaData.json':
+                continue
+            try:
+                data = json.loads(source.read_text(encoding='utf-8'))
+                if 'animalID' not in data:
+                    if 'orig_meta' in data:  # only converted metadata has this
+                        print(
+                            f"Warning: an earlier version probably replaced {source}. Compare it with a backup. "
+                            'See "Converting movies" in the calcium imaging guide.'
+                        )
+                    continue
+                # Frame rate is in the miniscope's own file, if there is one.
+                miniscope_file = source.parent / 'Miniscope' / source.name
+                if not miniscope_file.is_file():
+                    miniscope_file = source
+                miniscope_data = json.loads(miniscope_file.read_text(encoding='utf-8'))
+                frame_rate = float(str(miniscope_data['frameRate']).replace('FPS', '').strip())
+                if not np.isfinite(frame_rate) or frame_rate <= 0:
+                    raise ValueError(f"frameRate must be a positive number, not {frame_rate}")
+                start = data['recordingStartTime']
+                year, month, day, hour, minute, second = (
+                    int(start[key]) for key in ('year', 'month', 'day', 'hr', 'minute', 'second')
+                )
+                date = f"{year}{month:02d}{day:02d}_{hour:02d}{minute:02d}{second:02d}"
+            except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
+                raise DataFormatError(
+                    f"Nothing was converted because the metadata in {source} can't be converted "
+                    f"({type(e).__name__}: {e}).",
+                    hint="Fix the metadata, or pass metadata_convert=False to convert only the movies.",
+                ) from e
+            output = miniscope_file.with_name('metaDataTif.json')
+            if output in outputs:
+                raise FileExistsError(f"Nothing was converted because two metadata files would create {output}")
+            originals = [data] if miniscope_file == source else [data, miniscope_data]
+            outputs[output] = json.dumps(
+                {'origin': data['animalID'], 'fps': frame_rate, 'date': date, 'orig_meta': originals}, indent=4
+            )
+        if not outputs:
+            print("No metaData.json with an animalID was found, so no metadata was converted.")
+        return outputs
 
     @abstractmethod
     def _get_miniscope_metadata(self) -> dict[str, Any]:
