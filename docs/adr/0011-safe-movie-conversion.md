@@ -46,14 +46,22 @@ small synthetic movies:
   `metaData.json`, save the output next to the original.
 - **Check every output before writing anything.** Stop if one already exists or
   two outputs are the same file. If a filename has no folder, CaImAn saves it in
-  its own temporary folder, so check the path from `fn_relocated`. Metadata is
-  also written with mode `'x'`, which can't replace a file.
+  its own temporary folder, so check the path from `fn_relocated`. This can
+  create that empty folder, but no files. Metadata is also written with mode
+  `'x'`, which can't replace a file.
 - **Compare real paths.** Use `realpath` and `normcase` to find different paths to
   the same file. `normcase` only ignores case on Windows, so also ignore case on
   macOS, where most file systems do.
 - **Keep identical metadata.** If `metaDataTif.json` already has the same contents
   (ignoring line endings), leave it alone. This lets users convert to a second
-  file type. If it's different, stop and suggest `metadata_convert=False`.
+  file type. If it's different, stop. The error first says to move or rename the
+  file, because an earlier version may have saved the wrong frame rate in it. It
+  then says that `metadata_convert=False` leaves the file as it is.
+- **Warn about replaced originals.** If a `metaData.json` has `orig_meta` but no
+  `animalID`, an earlier version probably replaced it. Print a warning with its
+  path, point to the guide and skip that file. Movies are still converted.
+- **Read metadata as UTF-8.** Before, this depended on the system, and Windows
+  often uses another encoding.
 - **Don't save metadata if every movie fails.**
 - **Never assume a frame rate.** Accept a positive number or text such as `20FPS`.
   Stop if the rate is missing or invalid.
@@ -80,6 +88,13 @@ small synthetic movies:
   the recording's rate. The tests reopen converted recordings to check this.
 - This can't repair files that were already overwritten. If a `metaData.json`
   contains `orig_meta`, it was probably replaced. Compare it with a backup.
+- From the code, Windows didn't replace `metaData.json`, but it could save the
+  wrong `fps` in `metaDataTif.json`. The guide explains how to check it.
+- Start times can still be floats such as `1.0`. The year is now saved as a whole
+  number too (before, `2026.0` was saved as is). Whole numbers saved as text now
+  work too.
+- Metadata that isn't valid UTF-8 now raises `DataFormatError` before any movie
+  is saved.
 
 ## Alternatives
 
@@ -107,8 +122,17 @@ small synthetic movies:
   differ only by case will stop conversion even though they're different files.
   Names like that aren't detected on other case-insensitive file systems, such
   as some drives connected to Linux.
-- The `FPS` cleanup is also in the UCLA reader. Sharing it would change code used
-  by every pipeline, so it should be a separate change.
+- The `FPS` cleanup is also in the UCLA reader, and both only accept uppercase
+  `FPS`. Sharing it or ignoring case would change code used by every pipeline, so
+  it should be a separate change. Ignoring case only here would make the two
+  accept different values.
+- `_find_file_paths` still returns the text `'None'` when it finds nothing, and
+  the `metaData.json` name check skips it here. Every reader uses this method.
+  Returning an empty list would, for example, stop the UCLA reader from raising
+  `DataImportError` when there's no metadata, so that also needs its own change.
+- The UCLA reader still uses the system's default encoding.
+- Tests are skipped if OpenCV can't write FFV1 movies. Check that they pass, and
+  aren't skipped, on macOS and Windows.
 - If both `metaData.json` files have an `animalID`, they would create the same
   output, so conversion stops.
 - Problems when `join_movies=True` is used without `filenames` aren't fixed here.
@@ -134,9 +158,14 @@ small synthetic movies:
   a joined conversion fails.
 - Missing or invalid frame rates, start times or JSON stop before anything is
   written. So do two metadata files that would create the same output.
+- The error for different metadata says to move or rename the file before it
+  mentions `metadata_convert=False`.
+- A replaced `metaData.json` gives a warning, with one or two metadata files.
+- UTF-8 metadata is read correctly when the default encoding is `cp1252`
+  (simulated). Float start times work, and an infinite one stops the conversion.
 - A short movie name is still found in the `Miniscope` folder.
 
-On the base code, 53 of the 54 tests fail. The other covers
+On the base code, 59 of the 60 tests fail. The other covers
 `metadata_convert=False`, which already worked.
 
 ## Verification
@@ -149,7 +178,7 @@ results. This ADR stays `proposed` until a maintainer approves it.
 
 ```diff
 diff --git a/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py b/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py
-index 3330f26..f715474 100644
+index 3330f26..9cf61a8 100644
 --- a/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py
 +++ b/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py
 @@ -1,5 +1,6 @@
@@ -189,7 +218,7 @@ index 3330f26..f715474 100644
          """
          print("Converting movies...")
          original_filenames = filenames  # Preserve the original argument
-@@ -237,8 +254,38 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -237,8 +254,44 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
          # Use the first filename as a basis for the new filename.
          base_new_filename = os.path.splitext(filenames_list[0])[0]
  
@@ -200,7 +229,9 @@ index 3330f26..f715474 100644
 +        else:
 +            filenames_list = [self._resolve_movie_path(filename) for filename in filenames_list]
 +            outputs = [f"{os.path.splitext(filename)[0]}{new_file_type}" for filename in filenames_list]
-+        outputs = [cm.paths.fn_relocated(output) for output in outputs]  # where CaImAn will save each movie
++        # Find where CaImAn will save each movie. For a name without a folder, this can create
++        # CaImAn's empty temporary folder, but no files.
++        outputs = [cm.paths.fn_relocated(output) for output in outputs]
 +        metadata_outputs = self._convert_metadata() if metadata_convert else {}
 +        # Keep identical metadata from an earlier conversion, for example to another file type.
 +        metadata_outputs = {
@@ -212,7 +243,11 @@ index 3330f26..f715474 100644
 +            if os.path.lexists(output):
 +                message = f"Nothing was converted because this file already exists: {output}"
 +                if output not in outputs:
-+                    message += " (its contents are different). Pass metadata_convert=False to convert only the movies."
++                    message += (
++                        " (its contents are different). An earlier version may have saved the wrong frame rate in it."
++                        " Move or rename it, then convert again. To leave it as it is and convert only the movies,"
++                        " pass metadata_convert=False."
++                    )
 +                raise FileExistsError(message)
 +            # Different paths can be the same file. normcase only ignores case on Windows,
 +            # but macOS usually ignores it too.
@@ -229,7 +264,7 @@ index 3330f26..f715474 100644
              new_filename = f"{base_new_filename}{new_file_type}"
              self.movie.save(new_filename, compress=0)
          else:
-@@ -255,10 +302,6 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -255,10 +308,6 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                  # Convert each movie separately.
                  for filename in filenames_list:
                      try:
@@ -240,7 +275,7 @@ index 3330f26..f715474 100644
                          movie = cm.load(filename)
                          new_filename = f"{os.path.splitext(filename)[0]}{new_file_type}"
                          movie.save(new_filename, compress=0)
-@@ -266,52 +309,67 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -266,52 +315,72 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                          print(f"Error converting movie '{filename}': {e}")
                          error_videos.append(filename)
  
@@ -311,23 +346,28 @@ index 3330f26..f715474 100644
 +            if source.name != 'metaData.json':
 +                continue
 +            try:
-+                data = json.loads(source.read_text())
++                data = json.loads(source.read_text(encoding='utf-8'))
 +                if 'animalID' not in data:
++                    if 'orig_meta' in data:  # only converted metadata has this
++                        print(
++                            f"Warning: an earlier version probably replaced {source}. Compare it with a backup. "
++                            'See "Converting movies" in the calcium imaging guide.'
++                        )
 +                    continue
 +                # Frame rate is in the miniscope's own file, if there is one.
 +                miniscope_file = source.parent / 'Miniscope' / source.name
 +                if not miniscope_file.is_file():
 +                    miniscope_file = source
-+                miniscope_data = json.loads(miniscope_file.read_text())
++                miniscope_data = json.loads(miniscope_file.read_text(encoding='utf-8'))
 +                frame_rate = float(str(miniscope_data['frameRate']).replace('FPS', '').strip())
 +                if not np.isfinite(frame_rate) or frame_rate <= 0:
 +                    raise ValueError(f"frameRate must be a positive number, not {frame_rate}")
 +                start = data['recordingStartTime']
-+                date = (
-+                    f"{start['year']}{start['month']:02d}{start['day']:02d}"
-+                    f"_{start['hr']:02d}{start['minute']:02d}{start['second']:02d}"
++                year, month, day, hour, minute, second = (
++                    int(start[key]) for key in ('year', 'month', 'day', 'hr', 'minute', 'second')
 +                )
-+            except (OSError, KeyError, TypeError, ValueError) as e:
++                date = f"{year}{month:02d}{day:02d}_{hour:02d}{minute:02d}{second:02d}"
++            except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
 +                raise DataFormatError(
 +                    f"Nothing was converted because the metadata in {source} can't be converted "
 +                    f"({type(e).__name__}: {e}).",
@@ -348,10 +388,10 @@ index 3330f26..f715474 100644
      def _get_miniscope_metadata(self) -> dict[str, Any]:
 diff --git a/tests/test_convert_ca_movies.py b/tests/test_convert_ca_movies.py
 new file mode 100644
-index 0000000..488c8e6
+index 0000000..3ff885c
 --- /dev/null
 +++ b/tests/test_convert_ca_movies.py
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,387 @@
 +"""Movie conversion never changes original files or replaces existing ones.
 +
 +Real readers and CaImAn convert small synthetic recordings. Paths use the
@@ -386,7 +426,8 @@ index 0000000..488c8e6
 +
 +def write_movie(path, offset=0):
 +    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 20, (32, 24), False)
-+    assert writer.isOpened()
++    if not writer.isOpened():
++        pytest.skip("This OpenCV build can't write FFV1 movies, so movie conversion wasn't tested.")
 +    for index in range(5):
 +        writer.write(np.full((24, 32), 20 * index + offset, np.uint8))
 +    writer.release()
@@ -494,6 +535,49 @@ index 0000000..488c8e6
 +    assert "no metadata was converted" in capsys.readouterr().out
 +
 +
++@pytest.mark.parametrize("layout", [one_file, two_files])
++def test_metadata_replaced_by_an_earlier_version_is_reported(recording, layout, capsys):
++    folder = layout(recording)
++    replaced = recording / "metaData.json"
++    write_json(replaced, {"origin": "Test subject", "fps": 30.0, "date": DATE, "orig_meta": [SESSION, SESSION]})
++    manager = open_recording(recording)
++    before = files(recording)
++    manager.convert_ca_movies()
++    check_only_added(recording, before, folder / "0.tif")
++    printed = capsys.readouterr().out
++    assert f"earlier version probably replaced {replaced}" in printed
++    assert "Converting movies" in printed
++
++
++@pytest.mark.parametrize("layout", [one_file, two_files])
++def test_metadata_is_read_as_utf8_whatever_the_system_default(recording, layout, monkeypatch):
++    folder = layout(recording)
++    for path in {recording / "metaData.json", folder / "metaData.json"}:
++        data = {**json.loads(path.read_text()), "note": "Zoé"}
++        if "animalID" in data:
++            data["animalID"] = "Zoé"
++        path.write_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"))
++    manager = open_recording(recording)
++    real_read_text = Path.read_text
++
++    def read_text(path, encoding=None, errors=None):
++        return real_read_text(path, encoding=encoding or "cp1252", errors=errors)  # a common Windows default
++
++    monkeypatch.setattr(Path, "read_text", read_text)
++    manager.convert_ca_movies()
++    converted = json.loads((folder / "metaDataTif.json").read_bytes())
++    assert converted["origin"] == "Zoé"
++    assert {original["note"] for original in converted["orig_meta"]} == {"Zoé"}
++
++
++def test_start_times_can_be_whole_number_floats(recording):
++    one_file(recording)
++    start = {key: float(value) for key, value in SESSION["recordingStartTime"].items()}
++    write_json(recording / "metaData.json", {**SESSION, "recordingStartTime": start, "frameRate": 20})
++    open_recording(recording).convert_ca_movies()
++    assert json.loads((recording / "metaDataTif.json").read_text())["date"] == DATE
++
++
 +def test_metadata_conversion_can_be_turned_off(recording):
 +    one_file(recording, frame_rate="unknown")
 +    manager = open_recording(recording)
@@ -586,7 +670,9 @@ index 0000000..488c8e6
 +    manager.convert_ca_movies()
 +    write_json(recording / "metaData.json", {**SESSION, "frameRate": 30})
 +    error = check_nothing_written(recording, FileExistsError, "contents are different", new_file_type=".hdf5")
-+    assert "metadata_convert=False" in str(error)
++    # Keeping the old file could keep a wrong frame rate, so replacing it comes first.
++    assert 0 < str(error).find("Move or rename") < str(error).find("metadata_convert=False")
++    assert "wrong frame rate" in str(error)
 +
 +    before = files(recording)
 +    manager.convert_ca_movies(new_file_type=".hdf5", metadata_convert=False)
@@ -676,9 +762,12 @@ index 0000000..488c8e6
 +        json.dumps({"animalID": "Test subject", "frameRate": 20}),
 +        json.dumps({**SESSION, "frameRate": 20, "recordingStartTime": {"year": 2026}}),
 +        json.dumps({**SESSION, "frameRate": 20, "recordingStartTime": "today"}),
++        json.dumps(
++            {**SESSION, "frameRate": 20, "recordingStartTime": {**SESSION["recordingStartTime"], "day": float("inf")}}
++        ),
 +        "not JSON",
 +    ],
-+    ids=["no frame rate", "no start time", "incomplete start time", "start time is text", "not JSON"],
++    ids=["no frame rate", "no start time", "incomplete start time", "start time is text", "infinite day", "not JSON"],
 +)
 +def test_unusable_metadata_stops_before_anything_is_written(recording, contents):
 +    one_file(recording)

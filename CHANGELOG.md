@@ -39,8 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   existing metadata is kept, so you can convert to more than one file type. If
   every movie fails, no metadata is saved. CaImAn chooses
   `.mmap` names when it saves, so they can't be checked first. ONIX movies now
-  convert without a metadata error. Analysis code is unchanged, but check the
-  metadata of recordings converted with earlier versions.
+  convert without a metadata error. Metadata is read as UTF-8, and a warning
+  names any `metaData.json` that an earlier version probably replaced. Analysis
+  code is unchanged, but check the metadata of recordings converted with earlier
+  versions on any system: Windows could also save the wrong frame rate.
 - Report a missing explicit CLI configuration as an error without launching setup.
 - Apply statistics frequency overrides consistently without modifying caller
   settings; preserve condition labels in summaries and report output failures.

@@ -32,7 +32,8 @@ DATE = "20260102_030405"
 
 def write_movie(path, offset=0):
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 20, (32, 24), False)
-    assert writer.isOpened()
+    if not writer.isOpened():
+        pytest.skip("This OpenCV build can't write FFV1 movies, so movie conversion wasn't tested.")
     for index in range(5):
         writer.write(np.full((24, 32), 20 * index + offset, np.uint8))
     writer.release()
@@ -140,6 +141,49 @@ def test_metadata_without_an_animal_id_is_skipped(recording, capsys):
     assert "no metadata was converted" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("layout", [one_file, two_files])
+def test_metadata_replaced_by_an_earlier_version_is_reported(recording, layout, capsys):
+    folder = layout(recording)
+    replaced = recording / "metaData.json"
+    write_json(replaced, {"origin": "Test subject", "fps": 30.0, "date": DATE, "orig_meta": [SESSION, SESSION]})
+    manager = open_recording(recording)
+    before = files(recording)
+    manager.convert_ca_movies()
+    check_only_added(recording, before, folder / "0.tif")
+    printed = capsys.readouterr().out
+    assert f"earlier version probably replaced {replaced}" in printed
+    assert "Converting movies" in printed
+
+
+@pytest.mark.parametrize("layout", [one_file, two_files])
+def test_metadata_is_read_as_utf8_whatever_the_system_default(recording, layout, monkeypatch):
+    folder = layout(recording)
+    for path in {recording / "metaData.json", folder / "metaData.json"}:
+        data = {**json.loads(path.read_text()), "note": "Zoé"}
+        if "animalID" in data:
+            data["animalID"] = "Zoé"
+        path.write_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+    manager = open_recording(recording)
+    real_read_text = Path.read_text
+
+    def read_text(path, encoding=None, errors=None):
+        return real_read_text(path, encoding=encoding or "cp1252", errors=errors)  # a common Windows default
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+    manager.convert_ca_movies()
+    converted = json.loads((folder / "metaDataTif.json").read_bytes())
+    assert converted["origin"] == "Zoé"
+    assert {original["note"] for original in converted["orig_meta"]} == {"Zoé"}
+
+
+def test_start_times_can_be_whole_number_floats(recording):
+    one_file(recording)
+    start = {key: float(value) for key, value in SESSION["recordingStartTime"].items()}
+    write_json(recording / "metaData.json", {**SESSION, "recordingStartTime": start, "frameRate": 20})
+    open_recording(recording).convert_ca_movies()
+    assert json.loads((recording / "metaDataTif.json").read_text())["date"] == DATE
+
+
 def test_metadata_conversion_can_be_turned_off(recording):
     one_file(recording, frame_rate="unknown")
     manager = open_recording(recording)
@@ -232,7 +276,9 @@ def test_different_existing_metadata_stops_and_says_what_to_do(recording):
     manager.convert_ca_movies()
     write_json(recording / "metaData.json", {**SESSION, "frameRate": 30})
     error = check_nothing_written(recording, FileExistsError, "contents are different", new_file_type=".hdf5")
-    assert "metadata_convert=False" in str(error)
+    # Keeping the old file could keep a wrong frame rate, so replacing it comes first.
+    assert 0 < str(error).find("Move or rename") < str(error).find("metadata_convert=False")
+    assert "wrong frame rate" in str(error)
 
     before = files(recording)
     manager.convert_ca_movies(new_file_type=".hdf5", metadata_convert=False)
@@ -322,9 +368,12 @@ def test_an_invalid_frame_rate_stops_before_anything_is_written(recording, layou
         json.dumps({"animalID": "Test subject", "frameRate": 20}),
         json.dumps({**SESSION, "frameRate": 20, "recordingStartTime": {"year": 2026}}),
         json.dumps({**SESSION, "frameRate": 20, "recordingStartTime": "today"}),
+        json.dumps(
+            {**SESSION, "frameRate": 20, "recordingStartTime": {**SESSION["recordingStartTime"], "day": float("inf")}}
+        ),
         "not JSON",
     ],
-    ids=["no frame rate", "no start time", "incomplete start time", "start time is text", "not JSON"],
+    ids=["no frame rate", "no start time", "incomplete start time", "start time is text", "infinite day", "not JSON"],
 )
 def test_unusable_metadata_stops_before_anything_is_written(recording, contents):
     one_file(recording)

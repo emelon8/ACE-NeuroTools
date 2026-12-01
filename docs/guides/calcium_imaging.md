@@ -167,6 +167,9 @@ By default, it also saves the recording's metadata as `metaDataTif.json`:
   never assumes 30 fps.
 - If no `metaData.json` contains `animalID`, only the movies are converted, and
   a message says so. ONIX recordings don't have a `metaData.json`.
+- If an earlier version probably replaced a `metaData.json`, ACE prints a warning
+  with its path and skips that file. See the end of this section.
+- Metadata files are read as UTF-8 on every system.
 
 Before saving anything, ACE checks the metadata and output names. It stops
 without converting anything if:
@@ -175,7 +178,9 @@ without converting anything if:
   it already is. To convert again, first move or rename the earlier output files.
   You can still convert to another file type: ACE keeps the existing
   `metaDataTif.json` if its contents are the same. If they're different, move or
-  rename it, or pass `metadata_convert=False`.
+  rename it, then convert again. It may have the wrong frame rate if an earlier
+  version saved it. `metadata_convert=False` converts only the movies and leaves
+  that file as it is.
 - **Two outputs would be the same file,** even if their paths are written
   differently. On Windows and macOS, this includes names that differ only by
   uppercase and lowercase letters.
@@ -187,12 +192,20 @@ existing `.mmap` output can be replaced. If a movie can't be read or saved,
 ACE reports the error and continues. If at least one movie is converted, the
 metadata is saved too. If every movie fails, it isn't.
 
-**If you used an earlier version on Linux or macOS:** compare each converted
-recording's `metaData.json` with a backup. The metadata step could replace the
-original, which can remove its frame rate. The new contents could also say 30 fps
-when that wasn't the real rate. If the file contains `orig_meta`, it was
-probably replaced. The original contents should be saved there, but use a backup
-if you have one.
+**If you used an earlier version,** check the metadata of each converted
+recording:
+
+- **Linux or macOS:** compare `metaData.json` with a backup. The metadata step
+  could replace the original, which can remove its frame rate. The new contents
+  could also say 30 fps when that wasn't the real rate. If the file contains
+  `orig_meta`, it was probably replaced. The original contents should be saved
+  there, but use a backup if you have one.
+- **Windows:** compare `fps` in `metaDataTif.json` with `frameRate` in the
+  `metaData.json` in the same folder. A missing rate, or text such as `20FPS`,
+  was saved as 30 fps. The original `metaData.json` wasn't replaced. If `fps` is
+  wrong, move or rename `metaDataTif.json` and any earlier output movies of the
+  type you're converting to, then convert again. If the recorded rate is missing,
+  add the correct one to a copy of the recording first.
 
 ## Naming and acquisition formats
 

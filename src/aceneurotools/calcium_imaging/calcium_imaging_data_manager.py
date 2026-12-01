@@ -261,7 +261,9 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
         else:
             filenames_list = [self._resolve_movie_path(filename) for filename in filenames_list]
             outputs = [f"{os.path.splitext(filename)[0]}{new_file_type}" for filename in filenames_list]
-        outputs = [cm.paths.fn_relocated(output) for output in outputs]  # where CaImAn will save each movie
+        # Find where CaImAn will save each movie. For a name without a folder, this can create
+        # CaImAn's empty temporary folder, but no files.
+        outputs = [cm.paths.fn_relocated(output) for output in outputs]
         metadata_outputs = self._convert_metadata() if metadata_convert else {}
         # Keep identical metadata from an earlier conversion, for example to another file type.
         metadata_outputs = {
@@ -273,7 +275,11 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
             if os.path.lexists(output):
                 message = f"Nothing was converted because this file already exists: {output}"
                 if output not in outputs:
-                    message += " (its contents are different). Pass metadata_convert=False to convert only the movies."
+                    message += (
+                        " (its contents are different). An earlier version may have saved the wrong frame rate in it."
+                        " Move or rename it, then convert again. To leave it as it is and convert only the movies,"
+                        " pass metadata_convert=False."
+                    )
                 raise FileExistsError(message)
             # Different paths can be the same file. normcase only ignores case on Windows,
             # but macOS usually ignores it too.
@@ -338,23 +344,28 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
             if source.name != 'metaData.json':
                 continue
             try:
-                data = json.loads(source.read_text())
+                data = json.loads(source.read_text(encoding='utf-8'))
                 if 'animalID' not in data:
+                    if 'orig_meta' in data:  # only converted metadata has this
+                        print(
+                            f"Warning: an earlier version probably replaced {source}. Compare it with a backup. "
+                            'See "Converting movies" in the calcium imaging guide.'
+                        )
                     continue
                 # Frame rate is in the miniscope's own file, if there is one.
                 miniscope_file = source.parent / 'Miniscope' / source.name
                 if not miniscope_file.is_file():
                     miniscope_file = source
-                miniscope_data = json.loads(miniscope_file.read_text())
+                miniscope_data = json.loads(miniscope_file.read_text(encoding='utf-8'))
                 frame_rate = float(str(miniscope_data['frameRate']).replace('FPS', '').strip())
                 if not np.isfinite(frame_rate) or frame_rate <= 0:
                     raise ValueError(f"frameRate must be a positive number, not {frame_rate}")
                 start = data['recordingStartTime']
-                date = (
-                    f"{start['year']}{start['month']:02d}{start['day']:02d}"
-                    f"_{start['hr']:02d}{start['minute']:02d}{start['second']:02d}"
+                year, month, day, hour, minute, second = (
+                    int(start[key]) for key in ('year', 'month', 'day', 'hr', 'minute', 'second')
                 )
-            except (OSError, KeyError, TypeError, ValueError) as e:
+                date = f"{year}{month:02d}{day:02d}_{hour:02d}{minute:02d}{second:02d}"
+            except (OSError, KeyError, TypeError, ValueError, OverflowError) as e:
                 raise DataFormatError(
                     f"Nothing was converted because the metadata in {source} can't be converted "
                     f"({type(e).__name__}: {e}).",
