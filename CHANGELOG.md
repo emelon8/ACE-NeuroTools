@@ -28,6 +28,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the movie is loaded. `find_ca_movie_filenums` likewise raises for a missing or
   ambiguous movie instead of returning the matches it found. Saved MP4s still
   play at the `playback_interval` speed. Analysis results are unchanged.
+- **Changes results:** coherence and scatter statistics use each recording's own
+  frame rate. Before, they always used 30 fps, so at other rates they could use
+  the wrong time windows and frequencies. UCLA gap repair could also add samples
+  that don't match the calcium frames. ONIX statistics now use the recorded clock
+  speed instead of always assuming 250 MHz. Recheck results from recordings with
+  a different frame rate or ONIX clock speed. An experiment is now skipped, with
+  a reason, if its frame rate is missing or invalid, its UCLA metadata files have
+  different rates, or its ONIX clock speed is missing. Custom readers must
+  provide `frameRate` or override the new `load_frame_rate()` method.
 - Align bundled CSV example rows with their headers and allow local recording
   checks when optional Box columns are absent.
 - Report a missing explicit CLI configuration as an error without launching setup.

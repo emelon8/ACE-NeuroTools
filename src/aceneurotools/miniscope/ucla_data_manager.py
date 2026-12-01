@@ -31,6 +31,7 @@ class UCLADataManager(CalciumImagingDataManager):
         """
         Imports miniscope metadata from a JSON file or multiple located at the paths returned by self._find_metadata_paths().
         """
+        self._frame_rates_found: set[float] = set()
         metadata_raw = self._find_metadata_paths()
         metadata_paths: list[str]
         if isinstance(metadata_raw, list):
@@ -65,7 +66,21 @@ class UCLADataManager(CalciumImagingDataManager):
                             metadata['frameRate'] = float(cleaned_value)
                         except ValueError:
                             raise ValueError(f"Unable to convert frameRate value '{value}' to float.")
+                self._frame_rates_found.add(metadata['frameRate'])
         return metadata
+
+    def load_frame_rate(self) -> float:
+        """Read the frame rate, and stop if the metadata files disagree.
+
+        Another camera's ``metaData.json`` in the same folder can replace the
+        miniscope's frame rate, so different rates raise ``DataFormatError``.
+        """
+        frame_rate = super().load_frame_rate()
+        if len(self._frame_rates_found) > 1:
+            raise DataFormatError(
+                f"metadata files have different frameRate values: {sorted(self._frame_rates_found)}"
+            )
+        return frame_rate
 
     def _get_timestamps(self) -> tuple[np.ndarray, list[int]]:
         """Load frame timestamps and numbers from CSV file."""

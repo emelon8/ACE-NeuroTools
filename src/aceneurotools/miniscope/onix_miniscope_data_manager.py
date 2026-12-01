@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 
 from aceneurotools.calcium_imaging.calcium_imaging_data_manager import CalciumImagingDataManager
+from aceneurotools.shared.exceptions import DataFormatError
 from aceneurotools.shared.path_finder import PathFinder
 
 
@@ -104,6 +105,27 @@ class OnixMiniscopeDataManager(CalciumImagingDataManager):
                  self.metadata['frameRate'] = 30.0
 
         return time_stamps, frame_numbers
+
+    def load_frame_rate(self) -> float:
+        """Measure the frame rate from the recording's own clock, without loading the movie.
+
+        Also sets ``time_stamps`` and ``frame_numbers``. Raises
+        ``DataFormatError`` if the clock speed is missing or the frame times
+        can't give a rate, instead of using the 250 MHz and 30 fps fallbacks in
+        ``_get_timestamps``.
+        """
+        if self.metadata is None:
+            self.metadata = {}
+        self.metadata.update(self._get_miniscope_metadata())
+        if not self.metadata.get('AcquisitionClockHz', 0) > 0:
+            raise DataFormatError("the acquisition clock speed is missing or invalid in start-time_*_miniscope.csv")
+        time_stamps, frame_numbers = self._get_timestamps()
+        if len(time_stamps) < 2 or not np.mean(np.diff(time_stamps)) > 0:
+            raise DataFormatError("can't measure a frame rate from the recording's frame times")
+        self.time_stamps = time_stamps
+        self.frame_numbers = np.array(frame_numbers)
+        self.fr = float(self.metadata['frameRate'])
+        return self.fr
 
     def _get_miniscope_events(self) -> dict[str, list[str] | np.ndarray]:
         """

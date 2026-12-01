@@ -10,6 +10,7 @@ from caiman.base.movies import movie
 
 import aceneurotools.shared.file_downloader as file_downloader
 from aceneurotools.shared.calcium_imaging_names import alias_attribute
+from aceneurotools.shared.exceptions import DataFormatError
 from aceneurotools.shared.experiment_data_manager import ExperimentDataManager
 from aceneurotools.shared.path_finder import PathFinder
 
@@ -184,6 +185,32 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
         self.movie = self._get_movies(filepaths)  # import calcium imaging data
         self.miniscope_events = self._get_miniscope_events()
         self.fr = float(self.metadata['frameRate']) if self.metadata else 30.0
+
+    def load_frame_rate(self) -> float:
+        """Read the recording's metadata and frame rate without loading the movie.
+
+        Updates ``metadata`` and ``fr``. Unlike ``load_attributes``, this never
+        assumes a frame rate. Readers whose metadata doesn't include
+        ``frameRate`` must override this method.
+
+        Returns:
+            Frame rate in Hz.
+
+        Raises:
+            DataFormatError: ``frameRate`` is missing or isn't a positive number.
+        """
+        if self.metadata is None:
+            self.metadata = {}
+        self.metadata.update(self._get_miniscope_metadata())
+        value: Any = self.metadata.get('frameRate')
+        try:
+            frame_rate = float(value)
+        except (TypeError, ValueError):
+            frame_rate = float('nan')
+        if isinstance(value, bool) or not np.isfinite(frame_rate) or frame_rate <= 0:
+            raise DataFormatError(f"frameRate is missing or isn't a positive number: {value!r}")
+        self.fr = frame_rate
+        return frame_rate
 
     @abstractmethod
     def sync_timestamps(
