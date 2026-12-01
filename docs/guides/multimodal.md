@@ -135,6 +135,31 @@ may instead use the shared ONIX hardware clock. Inspect aligned frame times and
 alignment behavior and require acquisition-specific review; they do not prove
 that missing synchronization data has been recovered correctly.
 
+For UCLA recordings, each TTL event (HIGH or LOW) marks one frame. ACE counts
+more than **1.95 frames** between events as a gap. It works out the limit from
+the recording's `frameRate`, so it's 195 ms at 10 fps, 65 ms at 30 fps and
+32.5 ms at 60 fps. To use another limit from Python, pass `threshold`, in seconds,
+to `sync_timestamps`. If `frameRate` is missing or invalid, ACE stops, even if
+you pass `threshold`.
+
+- **Missing events at the start or end can't be found,** because there's no
+  interval to measure. Compare the number of TTL events with the number of frames.
+- **Extra events aren't found.** A burst of extra events can also have a long
+  interval on each side, even when nothing is missing.
+- **HIGH/LOW order isn't checked.**
+- **`frameRate` must be close to the real rate.** If the real rate is more than
+  about 2.5% faster, ACE can miss a lost event. Timing variation makes this more
+  likely, especially at high frame rates. The limit was chosen using 30 fps
+  recordings, so check the event times at other rates.
+
+**Earlier results:** before this change, the limit was always 65 ms. Below about
+15.4 fps, normal intervals counted as gaps, so ACE stopped or, with gap repair
+on, marked them as low confidence. Above about 30.8 fps, ACE could miss a lost
+event, which puts later frames at the wrong times. Below 30 fps, gap repair could
+also add events where none were missing. Recheck results and low-confidence
+periods from UCLA recordings at any rate other than 30 fps. At 30 fps, the limit
+is the same.
+
 For GUI runs, review both input lists and the enabled alignment/event options.
 Results stay in separate `.ace-runs` folders. See [the workbench guide](../gui.md).
 

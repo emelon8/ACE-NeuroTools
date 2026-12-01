@@ -143,9 +143,18 @@ class UCLADataManager(CalciumImagingDataManager):
         Args:
             ephys_dm: EphysDataManager instance to extract TTL sync pulses from.
             channel_name: Optional specific channel name from ephys_dm (defaults to first available).
-            
+            **kwargs: ``fix_TTL_gaps`` (default False) estimates missing events instead of
+                stopping. ``delete_TTLs`` (default True) deletes the events listed in the
+                analysis parameters. ``threshold`` is the longest interval, in seconds, that
+                isn't a gap. By default, it's 1.95 frames at the recorded frame rate, or 65 ms
+                at 30 fps. Missing events at the start or end can't be found.
+
         Returns:
             Tuple of synced calcium timestamps and low confidence periods.
+
+        Raises:
+            DataFormatError: ``frameRate`` is missing or invalid, or there are gaps and
+                ``fix_TTL_gaps`` is False.
         """
         if ephys_dm is None:
             raise ValueError("UCLADataManager requires an ephys_dm to sync timestamps (e.g. NeuralynxDataManager).")
@@ -159,28 +168,26 @@ class UCLADataManager(CalciumImagingDataManager):
 
         print("Checking for missing TTL pulses in V3 data...")
         low_confidence_periods = np.empty((0, 2))
-        threshold = kwargs.get('threshold', 0.065)
+        frame_rate = self._metadata_frame_rate()
+        # One lost event leaves about 2 frames between events. 1.95 frames is 65 ms at 30 fps.
+        threshold = kwargs.get('threshold', 1.95 / frame_rate)
         fix_TTL_gaps = kwargs.get('fix_TTL_gaps', False)
         delete_TTLs = kwargs.get('delete_TTLs', True)
 
-        # Check for gaps between TTLs. Since we only extracted the ON pulses,
-        # consecutive pulses should be separated by ~1/fps seconds.
+        # Check for gaps between TTL events. Each one, HIGH or LOW, marks a frame,
+        # so consecutive events should be about 1 / frame_rate seconds apart.
         dtCaIm = np.diff(tCaIm)
         idx_TTL_gap = np.where(dtCaIm > threshold)[0]
 
         if len(idx_TTL_gap) == 0:
-            print(f"No gaps were found with a threshold of {threshold * 1000} ms.")
+            print(f"No gaps were found with a threshold of {threshold * 1000:.1f} ms.")
         elif fix_TTL_gaps:
             print("Fixing gaps in the TTL events...")
             # Reverse order so insertions don't shift subsequent indices
             flippedidx_TTL_gap = np.flip(idx_TTL_gap)
             for gap_idx in flippedidx_TTL_gap:
                 gap_duration = dtCaIm[gap_idx]
-                if self.metadata is not None and 'frameRate' in self.metadata:
-                    expected_frame_duration = 1.0 / float(self.metadata['frameRate'])
-                else:
-                    expected_frame_duration = 0.0333  # default 30 fps
-                gap_length = int(np.round(gap_duration / expected_frame_duration))
+                gap_length = int(np.round(gap_duration * frame_rate))
                 print(f"{gap_length - 1} TTL event(s) missing between indices {gap_idx} and {gap_idx + 1}.")
 
                 # Interpolate estimated event times

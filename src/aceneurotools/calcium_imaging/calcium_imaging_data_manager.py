@@ -203,14 +203,18 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
         if self.metadata is None:
             self.metadata = {}
         self.metadata.update(self._get_miniscope_metadata())
-        value: Any = self.metadata.get('frameRate')
+        self.fr = self._metadata_frame_rate()
+        return self.fr
+
+    def _metadata_frame_rate(self) -> float:
+        """Return frameRate from the loaded metadata, or raise DataFormatError if it isn't usable."""
+        value: Any = self.metadata.get('frameRate') if self.metadata else None
         try:
             frame_rate = float(value)
         except (TypeError, ValueError):
             frame_rate = float('nan')
         if isinstance(value, bool) or not np.isfinite(frame_rate) or frame_rate <= 0:
             raise DataFormatError(f"frameRate is missing or isn't a positive number: {value!r}")
-        self.fr = frame_rate
         return frame_rate
 
     @abstractmethod

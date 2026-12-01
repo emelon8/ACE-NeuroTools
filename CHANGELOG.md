@@ -37,6 +37,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a reason, if its frame rate is missing or invalid, its UCLA metadata files have
   different rates, or its ONIX clock speed is missing. Custom readers must
   provide `frameRate` or override the new `load_frame_rate()` method.
+- **Can change results:** UCLA TTL gap detection uses the recording's frame rate.
+  A gap is now more than 1.95 frames between events, instead of always 65 ms. At
+  30 fps, the limit is the same. ACE no longer treats normal intervals below
+  about 15.4 fps as gaps, and it can now find one lost event above about 30.8
+  fps. Below 30 fps, gap repair could also add events where none were missing.
+  Recheck results and low-confidence periods from UCLA recordings at any rate
+  other than 30 fps. Alignment now stops if `frameRate` is missing
+  or invalid, instead of assuming 30 fps. Missing events at the start or end
+  still can't be found.
 - Align bundled CSV example rows with their headers and allow local recording
   checks when optional Box columns are absent.
 - `convert_ca_movies` no longer overwrites original `metaData.json` files on Linux
