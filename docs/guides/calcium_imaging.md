@@ -151,6 +151,43 @@ projection and keeps filtered data separately. Headless mode respects `inline`.
 Events are detected from component traces, not from the final movie projection.
 Curating cells does not automatically replace earlier results.
 
+## Converting movies
+
+In Python, `CalciumImagingDataManager.convert_ca_movies()` saves movies as
+another file type (`.tif` by default). It never changes the original files.
+
+By default, it also saves the recording's metadata as `metaDataTif.json`:
+
+- ACE looks for a `metaData.json` that contains `animalID`. If the `Miniscope`
+  folder next to it also has a `metaData.json`, ACE combines the two and saves
+  the new file in `Miniscope`. Otherwise, it saves the new file next to the
+  original.
+- `frameRate` must be a positive number, or text such as `20FPS`. If there's a
+  `metaData.json` in `Miniscope`, ACE reads `frameRate` from that file. ACE
+  never assumes 30 fps.
+- If no `metaData.json` contains `animalID`, only the movies are converted, and
+  a message says so. ONIX recordings don't have a `metaData.json`.
+
+Before saving anything, ACE checks the metadata and output names. It stops
+without converting anything if:
+
+- **An output file already exists.** This includes converting a movie to the type
+  it already is. To convert again, first move or rename the earlier output files.
+- **Two outputs would have the same name.**
+- **The metadata can't be converted.** Fix it, or pass `metadata_convert=False`
+  to convert only the movies.
+
+ACE can't check `.mmap` names first because CaImAn chooses them when it saves. An
+existing `.mmap` output can be replaced. If a movie can't be read or saved,
+ACE reports the error, but any other movies and the metadata can still be saved.
+
+**If you used an earlier version on Linux or macOS:** compare each converted
+recording's `metaData.json` with a backup. The metadata step could replace the
+original, which can remove its frame rate. The new contents could also say 30 fps
+when that wasn't the real rate. If the file contains `orig_meta`, it was
+probably replaced. The original contents should be saved there, but use a backup
+if you have one.
+
 ## Naming and acquisition formats
 
 

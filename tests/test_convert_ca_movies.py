@@ -1,0 +1,239 @@
+"""Movie conversion never changes original files or replaces existing ones.
+
+Real readers and CaImAn convert small synthetic recordings. Paths use the
+operating system's own separator, so macOS and Linux use ``/``.
+"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+pytest.importorskip("caiman")
+
+import caiman as cm
+import cv2
+
+import aceneurotools.miniscope.onix_miniscope_data_manager  # noqa: F401 - registers the reader
+import aceneurotools.miniscope.ucla_data_manager  # noqa: F401 - registers the reader
+from aceneurotools.calcium_imaging.calcium_imaging_data_manager import CalciumImagingDataManager
+from aceneurotools.shared.exceptions import DataFormatError
+
+SESSION = {
+    "animalID": "Test subject",
+    "recordingStartTime": {"year": 2026, "month": 1, "day": 2, "hr": 3, "minute": 4, "second": 5},
+}
+DATE = "20260102_030405"
+
+
+def write_movie(path, offset=0):
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"FFV1"), 20, (32, 24), False)
+    assert writer.isOpened()
+    for index in range(5):
+        writer.write(np.full((24, 32), 20 * index + offset, np.uint8))
+    writer.release()
+
+
+def write_json(path, data):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+@pytest.fixture
+def recording(tmp_path):
+    (tmp_path / "experiments.csv").write_text(
+        "line number,id,date (YYMMDD),calcium imaging directory,ephys directory\n1,Test subject,260102,raw,\n"
+    )
+    (tmp_path / "analysis_parameters.csv").write_text("line number,crop\n1,\n")
+    folder = tmp_path / "raw"
+    folder.mkdir()
+    return folder
+
+
+def one_file(recording, frame_rate=20):
+    write_json(recording / "metaData.json", {**SESSION, "frameRate": frame_rate})
+    write_movie(recording / "0.avi")
+    return recording
+
+
+def two_files(recording, frame_rate=20):
+    write_json(recording / "metaData.json", SESSION)
+    write_json(recording / "Miniscope" / "metaData.json", {"frameRate": frame_rate})
+    write_movie(recording / "Miniscope" / "0.avi")
+    return recording / "Miniscope"
+
+
+def onix(recording):
+    (recording / "start-time_0_miniscope.csv").write_text("2026-01-02T03:04:05,250000000,0,0\n")
+    write_movie(recording / "0.avi")
+    return recording
+
+
+def open_recording(recording):
+    return CalciumImagingDataManager.create(1, recording.parent, recording.parent, auto_import_data=False)
+
+
+def files(folder):
+    return {path.relative_to(folder): path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+
+
+def check_only_added(recording, before, *added):
+    after = files(recording)
+    assert {name: after.get(name) for name in before} == before
+    assert set(after) - set(before) == {path.relative_to(recording) for path in added}
+
+
+def check_nothing_written(recording, error, match, **options):
+    manager = open_recording(recording)
+    before = files(recording)
+    with pytest.raises(error, match=match) as caught:
+        manager.convert_ca_movies(**options)
+    assert "Nothing was converted" in str(caught.value)
+    assert files(recording) == before
+    return caught.value
+
+
+@pytest.mark.parametrize("frame_rate", [20, 20.0, "20", "20FPS"])
+@pytest.mark.parametrize("layout", [one_file, two_files])
+def test_originals_are_kept_and_the_recording_still_loads(recording, layout, frame_rate):
+    folder = layout(recording, frame_rate)
+    manager = open_recording(recording)
+    before = files(recording)
+    manager.convert_ca_movies()
+
+    check_only_added(recording, before, folder / "0.tif", folder / "metaDataTif.json")
+    converted = json.loads((folder / "metaDataTif.json").read_text())
+    assert (converted["origin"], converted["fps"], converted["date"]) == ("Test subject", 20.0, DATE)
+    miniscope = {"frameRate": frame_rate}
+    assert converted["orig_meta"] == ([{**SESSION, **miniscope}] if layout is one_file else [SESSION, miniscope])
+    np.testing.assert_allclose(cm.load(str(folder / "0.tif")), cm.load(str(folder / "0.avi")))
+
+    (folder / "timeStamps.csv").write_text(
+        "Frame Number,Time Stamp (ms),Buffer Index\n" + "".join(f"{i},{50 * i},0\n" for i in range(5))
+    )
+    reopened = open_recording(recording)
+    reopened.load_attributes(reopened.all_movie_filepaths)
+    assert reopened.fr == 20
+    assert reopened.movie.shape == (5, 24, 32)
+
+
+def test_onix_movies_convert_without_metadata(recording, capsys):
+    onix(recording)
+    manager = open_recording(recording)
+    before = files(recording)
+    manager.convert_ca_movies()
+    check_only_added(recording, before, recording / "0.tif")
+    assert "no metadata was converted" in capsys.readouterr().out
+
+
+def test_metadata_without_an_animal_id_is_skipped(recording, capsys):
+    write_json(recording / "metaData.json", {"frameRate": 20})
+    write_movie(recording / "0.avi")
+    manager = open_recording(recording)
+    before = files(recording)
+    manager.convert_ca_movies()
+    check_only_added(recording, before, recording / "0.tif")
+    assert "no metadata was converted" in capsys.readouterr().out
+
+
+def test_metadata_conversion_can_be_turned_off(recording):
+    one_file(recording, frame_rate="unknown")
+    manager = open_recording(recording)
+    before = files(recording)
+    manager.convert_ca_movies(metadata_convert=False)
+    check_only_added(recording, before, recording / "0.tif")
+
+
+@pytest.mark.parametrize("name", ["0.tif", "metaDataTif.json"])
+@pytest.mark.parametrize("layout", [one_file, two_files])
+def test_existing_outputs_stop_before_anything_is_written(recording, layout, name):
+    (layout(recording) / name).write_text("keep")
+    check_nothing_written(recording, FileExistsError, name)
+
+
+@pytest.mark.parametrize("join", [False, True])
+def test_converting_to_the_same_type_never_replaces_the_movie(recording, join):
+    movie = str(one_file(recording) / "0.avi")
+    options = {"filenames": [movie], "new_file_type": ".avi", "join_movies": join}
+    check_nothing_written(recording, FileExistsError, "0.avi", **options)
+
+
+def test_a_loaded_movie_never_replaces_its_original(recording, monkeypatch):
+    one_file(recording)
+    real_open = open_recording
+
+    def with_movie(folder):
+        manager = real_open(folder)
+        manager.movie = cm.load(str(folder / "0.avi"))
+        return manager
+
+    monkeypatch.setitem(globals(), "open_recording", with_movie)
+    check_nothing_written(recording, FileExistsError, "0.avi", new_file_type=".avi")
+
+    manager = with_movie(recording)
+    before = files(recording)
+    manager.convert_ca_movies()
+    check_only_added(recording, before, recording / "0.tif", recording / "metaDataTif.json")
+
+
+def test_one_existing_output_stops_every_movie(recording):
+    one_file(recording)
+    write_movie(recording / "1.avi", offset=5)
+    (recording / "1.tif").write_text("keep")
+    check_nothing_written(recording, FileExistsError, "1.tif")
+
+
+def test_movies_that_would_share_an_output_stop(recording):
+    movie = str(one_file(recording) / "0.avi")
+    check_nothing_written(recording, FileExistsError, "same name", filenames=[movie, movie])
+
+
+def test_short_names_are_found_in_the_miniscope_folder(recording):
+    folder = two_files(recording)
+    manager = open_recording(recording)
+    before = files(recording)
+    manager.convert_ca_movies(filenames=["0.avi"])
+    check_only_added(recording, before, folder / "0.tif", folder / "metaDataTif.json")
+
+
+def test_joined_short_names_are_checked_in_caimans_folder(recording, tmp_path, monkeypatch):
+    one_file(recording)
+    caiman_temp = tmp_path / "caiman_temp"
+    caiman_temp.mkdir()
+    monkeypatch.setenv("CAIMAN_TEMP", str(caiman_temp))
+    (caiman_temp / "0.tif").write_text("keep")
+    check_nothing_written(recording, FileExistsError, "caiman_temp", filenames=["0.avi"], join_movies=True)
+    assert (caiman_temp / "0.tif").read_text() == "keep"
+
+
+@pytest.mark.parametrize("frame_rate", [None, "", "fast", 0, -20, float("nan"), float("inf")])
+@pytest.mark.parametrize("layout", [one_file, two_files])
+def test_an_invalid_frame_rate_stops_before_anything_is_written(recording, layout, frame_rate):
+    layout(recording, frame_rate)
+    error = check_nothing_written(recording, DataFormatError, "metaData.json")
+    assert "metadata_convert=False" in error.context.hint
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        json.dumps(SESSION),
+        json.dumps({"animalID": "Test subject", "frameRate": 20}),
+        json.dumps({**SESSION, "frameRate": 20, "recordingStartTime": {"year": 2026}}),
+        json.dumps({**SESSION, "frameRate": 20, "recordingStartTime": "today"}),
+        "not JSON",
+    ],
+    ids=["no frame rate", "no start time", "incomplete start time", "start time is text", "not JSON"],
+)
+def test_unusable_metadata_stops_before_anything_is_written(recording, contents):
+    one_file(recording)
+    (recording / "metaData.json").write_text(contents)
+    check_nothing_written(recording, DataFormatError, "metaData.json")
+
+
+def test_two_metadata_files_that_would_share_an_output_stop(recording):
+    folder = two_files(recording)
+    write_json(folder / "metaData.json", {**SESSION, "frameRate": 20})
+    check_nothing_written(recording, FileExistsError, "two metadata files")

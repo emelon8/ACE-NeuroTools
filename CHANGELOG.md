@@ -30,6 +30,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   play at the `playback_interval` speed. Analysis results are unchanged.
 - Align bundled CSV example rows with their headers and allow local recording
   checks when optional Box columns are absent.
+- `convert_ca_movies` no longer overwrites original `metaData.json` files on Linux
+  and macOS. Metadata is saved separately as `metaDataTif.json`, with the recorded
+  frame rate (including text such as `20FPS`) instead of an assumed 30 fps.
+  Conversion now stops before saving anything if an output already exists, two
+  outputs have the same name, or the metadata can't be converted. This also
+  protects original movies when converting to the same file type. CaImAn chooses
+  `.mmap` names when it saves, so they can't be checked first. ONIX movies now
+  convert without a metadata error. Analysis code is unchanged, but check the
+  metadata of recordings converted with earlier versions.
 - Report a missing explicit CLI configuration as an error without launching setup.
 - Apply statistics frequency overrides consistently without modifying caller
   settings; preserve condition labels in summaries and report output failures.
