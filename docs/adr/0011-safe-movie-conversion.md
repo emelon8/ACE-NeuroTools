@@ -45,9 +45,16 @@ small synthetic movies:
   Windows before: `Miniscope/metaDataTif.json`. If `Miniscope` has no
   `metaData.json`, save the output next to the original.
 - **Check every output before writing anything.** Stop if one already exists or
-  two outputs have the same name. If a filename has no folder, CaImAn saves it in
+  two outputs are the same file. If a filename has no folder, CaImAn saves it in
   its own temporary folder, so check the path from `fn_relocated`. Metadata is
   also written with mode `'x'`, which can't replace a file.
+- **Compare real paths.** Use `realpath` and `normcase` to find different paths to
+  the same file. `normcase` only ignores case on Windows, so also ignore case on
+  macOS, where most file systems do.
+- **Keep identical metadata.** If `metaDataTif.json` already has the same contents
+  (ignoring line endings), leave it alone. This lets users convert to a second
+  file type. If it's different, stop and suggest `metadata_convert=False`.
+- **Don't save metadata if every movie fails.**
 - **Never assume a frame rate.** Accept a positive number or text such as `20FPS`.
   Stop if the rate is missing or invalid.
 - **Skip metadata conversion when there's nothing to convert.** Print a message
@@ -59,8 +66,9 @@ small synthetic movies:
 
 - Analysis code and calculations don't change. Nothing else in the repository
   calls `convert_ca_movies`, and there are no new options.
-- Converting again now raises `FileExistsError` until the earlier outputs are
-  moved or renamed. Before, they were replaced.
+- Converting to the same type again now raises `FileExistsError` until the
+  earlier movies are moved or renamed. Before, they were replaced. Converting to
+  another type works if any existing `metaDataTif.json` is identical.
 - Invalid metadata now raises `DataFormatError` before any movie is saved. Before,
   depending on the problem, it caused an error after the movies were saved or the
   frame rate was saved as 30 fps. Pass `metadata_convert=False` to convert only
@@ -91,9 +99,16 @@ small synthetic movies:
 - CaImAn adds the movie's dimensions to `.mmap` names, so those outputs can't be
   checked first. An existing `.mmap` output can still be replaced.
 - Another program could create a movie output between the check and CaImAn's save.
-- If a movie can't be read or saved, the error is reported, but other movies and
-  the metadata can still be saved. This hasn't changed. A failed save can also
-  leave an incomplete output, which must be moved before trying again.
+- If a movie can't be read or saved, the error is reported, and other movies can
+  still be saved. This hasn't changed. Metadata is now saved only if at least one
+  movie is converted. A failed save can also leave an incomplete output, which
+  must be moved before trying again.
+- On a macOS disk that treats uppercase and lowercase as different, names that
+  differ only by case will stop conversion even though they're different files.
+  Names like that aren't detected on other case-insensitive file systems, such
+  as some drives connected to Linux.
+- The `FPS` cleanup is also in the UCLA reader. Sharing it would change code used
+  by every pipeline, so it should be a separate change.
 - If both `metaData.json` files have an `animalID`, they would create the same
   output, so conversion stops.
 - Problems when `join_movies=True` is used without `filenames` aren't fixed here.
@@ -109,14 +124,19 @@ small synthetic movies:
   at 20 fps.
 - ONIX movies convert without metadata. Metadata without an `animalID` is skipped,
   and metadata conversion can be turned off.
-- Existing movies or metadata, shared output names and same-type conversions stop
-  before anything is written. This covers separate, joined and already loaded
-  movies, and CaImAn's temporary folder.
+- Existing movies, different existing metadata, outputs that are the same file and
+  same-type conversions stop before anything is written. This covers separate,
+  joined and already loaded movies, relative and absolute paths, linked folders
+  and CaImAn's temporary folder. The macOS name check is simulated on Linux.
+- Converting to a second type keeps identical metadata, whatever its line endings.
+  Different metadata gives an error that says what to do.
+- Metadata is saved if at least one movie is converted, but not if every movie or
+  a joined conversion fails.
 - Missing or invalid frame rates, start times or JSON stop before anything is
   written. So do two metadata files that would create the same output.
 - A short movie name is still found in the `Miniscope` folder.
 
-On the base code, 41 of the 42 tests fail. The other covers
+On the base code, 53 of the 54 tests fail. The other covers
 `metadata_convert=False`, which already worked.
 
 ## Verification
@@ -129,10 +149,17 @@ results. This ADR stays `proposed` until a maintainer approves it.
 
 ```diff
 diff --git a/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py b/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py
-index 3330f26..023f98a 100644
+index 3330f26..f715474 100644
 --- a/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py
 +++ b/src/aceneurotools/calcium_imaging/calcium_imaging_data_manager.py
-@@ -10,6 +10,7 @@ from caiman.base.movies import movie
+@@ -1,5 +1,6 @@
+ import json
+ import os
++import sys
+ from abc import ABC, abstractmethod
+ from pathlib import Path
+ from typing import Any, TypeVar, cast
+@@ -10,6 +11,7 @@ from caiman.base.movies import movie
  
  import aceneurotools.shared.file_downloader as file_downloader
  from aceneurotools.shared.calcium_imaging_names import alias_attribute
@@ -140,7 +167,7 @@ index 3330f26..023f98a 100644
  from aceneurotools.shared.experiment_data_manager import ExperimentDataManager
  from aceneurotools.shared.path_finder import PathFinder
  
-@@ -221,6 +222,18 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -221,6 +223,21 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
          or whether each file is converted separately.
  
          If 'filenames' is None, the method will attempt to load filenames from self.movieFilePaths.
@@ -148,18 +175,21 @@ index 3330f26..023f98a 100644
 +        If 'metadata_convert' is True, each metaData.json that has an animalID is also combined with
 +        the one in its Miniscope folder, if there is one, and saved as metaDataTif.json next to the
 +        miniscope's file. Recordings without such a file, such as ONIX, only have their movies converted.
++        An existing metaDataTif.json is kept if its contents are the same, so a recording can be
++        converted to more than one type. No metadata is saved if every movie fails.
 +
 +        Original files are never changed. Metadata and output names are checked before anything is
 +        written, except '.mmap' names, which CaImAn chooses when it saves. An existing '.mmap' output
 +        can be replaced.
 +
 +        Raises:
-+            FileExistsError: An output file already exists, or two outputs have the same name.
++            FileExistsError: An output file already exists (except identical metadata), or two outputs
++                are the same file.
 +            DataFormatError: The metadata can't be converted, for example because frameRate is missing.
          """
          print("Converting movies...")
          original_filenames = filenames  # Preserve the original argument
-@@ -237,8 +250,24 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -237,8 +254,38 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
          # Use the first filename as a basis for the new filename.
          base_new_filename = os.path.splitext(filenames_list[0])[0]
  
@@ -172,12 +202,26 @@ index 3330f26..023f98a 100644
 +            outputs = [f"{os.path.splitext(filename)[0]}{new_file_type}" for filename in filenames_list]
 +        outputs = [cm.paths.fn_relocated(output) for output in outputs]  # where CaImAn will save each movie
 +        metadata_outputs = self._convert_metadata() if metadata_convert else {}
-+        outputs.extend(str(path) for path in metadata_outputs)
-+        for output in outputs:
++        # Keep identical metadata from an earlier conversion, for example to another file type.
++        metadata_outputs = {
++            path: contents for path, contents in metadata_outputs.items()
++            if not (path.is_file() and path.read_bytes().splitlines() == contents.encode().splitlines())
++        }
++        seen: set[str] = set()
++        for output in [*outputs, *map(str, metadata_outputs)]:
 +            if os.path.lexists(output):
-+                raise FileExistsError(f"Nothing was converted because this file already exists: {output}")
-+            if outputs.count(output) > 1:
-+                raise FileExistsError(f"Nothing was converted because two outputs have the same name: {output}")
++                message = f"Nothing was converted because this file already exists: {output}"
++                if output not in outputs:
++                    message += " (its contents are different). Pass metadata_convert=False to convert only the movies."
++                raise FileExistsError(message)
++            # Different paths can be the same file. normcase only ignores case on Windows,
++            # but macOS usually ignores it too.
++            same_file = os.path.normcase(os.path.realpath(output))
++            if sys.platform == 'darwin':
++                same_file = same_file.casefold()
++            if same_file in seen:
++                raise FileExistsError(f"Nothing was converted because two outputs are the same file: {output}")
++            seen.add(same_file)
 +
          # If self.movie exists and no filenames were explicitly provided, use the existing movie.
 -        if hasattr(self, 'movie') and original_filenames is None:
@@ -185,7 +229,7 @@ index 3330f26..023f98a 100644
              new_filename = f"{base_new_filename}{new_file_type}"
              self.movie.save(new_filename, compress=0)
          else:
-@@ -255,10 +284,6 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -255,10 +302,6 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                  # Convert each movie separately.
                  for filename in filenames_list:
                      try:
@@ -196,15 +240,18 @@ index 3330f26..023f98a 100644
                          movie = cm.load(filename)
                          new_filename = f"{os.path.splitext(filename)[0]}{new_file_type}"
                          movie.save(new_filename, compress=0)
-@@ -266,52 +291,64 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
+@@ -266,52 +309,67 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                          print(f"Error converting movie '{filename}': {e}")
                          error_videos.append(filename)
  
 -        if metadata_convert:
 -            self._meta_data_converter()
-+        for path, contents in metadata_outputs.items():
-+            with open(path, 'x') as file:  # 'x' never replaces a file
-+                file.write(contents)
++        if len(error_videos) < len(filenames_list):
++            for path, contents in metadata_outputs.items():
++                with open(path, 'x') as file:  # 'x' never replaces a file
++                    file.write(contents)
++        elif metadata_outputs:
++            print("No metadata was saved because no movies were converted.")
  
          if error_videos:
              print(f"ERRORS with: {error_videos}")
@@ -301,10 +348,10 @@ index 3330f26..023f98a 100644
      def _get_miniscope_metadata(self) -> dict[str, Any]:
 diff --git a/tests/test_convert_ca_movies.py b/tests/test_convert_ca_movies.py
 new file mode 100644
-index 0000000..91929ce
+index 0000000..488c8e6
 --- /dev/null
 +++ b/tests/test_convert_ca_movies.py
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,338 @@
 +"""Movie conversion never changes original files or replaces existing ones.
 +
 +Real readers and CaImAn convert small synthetic recordings. Paths use the
@@ -314,6 +361,8 @@ index 0000000..91929ce
 +from __future__ import annotations
 +
 +import json
++import sys
++from pathlib import Path
 +
 +import numpy as np
 +import pytest
@@ -392,8 +441,8 @@ index 0000000..91929ce
 +    assert set(after) - set(before) == {path.relative_to(recording) for path in added}
 +
 +
-+def check_nothing_written(recording, error, match, **options):
-+    manager = open_recording(recording)
++def check_nothing_written(recording, error, match, manager=None, **options):
++    manager = manager or open_recording(recording)
 +    before = files(recording)
 +    with pytest.raises(error, match=match) as caught:
 +        manager.convert_ca_movies(**options)
@@ -467,19 +516,12 @@ index 0000000..91929ce
 +    check_nothing_written(recording, FileExistsError, "0.avi", **options)
 +
 +
-+def test_a_loaded_movie_never_replaces_its_original(recording, monkeypatch):
++def test_a_loaded_movie_never_replaces_its_original(recording):
 +    one_file(recording)
-+    real_open = open_recording
++    manager = open_recording(recording)
++    manager.movie = cm.load(str(recording / "0.avi"))
++    check_nothing_written(recording, FileExistsError, "0.avi", manager=manager, new_file_type=".avi")
 +
-+    def with_movie(folder):
-+        manager = real_open(folder)
-+        manager.movie = cm.load(str(folder / "0.avi"))
-+        return manager
-+
-+    monkeypatch.setitem(globals(), "open_recording", with_movie)
-+    check_nothing_written(recording, FileExistsError, "0.avi", new_file_type=".avi")
-+
-+    manager = with_movie(recording)
 +    before = files(recording)
 +    manager.convert_ca_movies()
 +    check_only_added(recording, before, recording / "0.tif", recording / "metaDataTif.json")
@@ -494,7 +536,111 @@ index 0000000..91929ce
 +
 +def test_movies_that_would_share_an_output_stop(recording):
 +    movie = str(one_file(recording) / "0.avi")
-+    check_nothing_written(recording, FileExistsError, "same name", filenames=[movie, movie])
++    check_nothing_written(recording, FileExistsError, "same file", filenames=[movie, movie])
++
++
++def test_different_paths_to_one_output_stop(recording, monkeypatch):
++    movie = one_file(recording) / "0.avi"
++    monkeypatch.chdir(recording.parent)
++    names = [str(Path("raw") / "0.avi"), str(movie)]
++    check_nothing_written(recording, FileExistsError, "same file", filenames=names, metadata_convert=False)
++
++
++def test_a_linked_folder_to_one_output_stops(recording):
++    movie = one_file(recording) / "0.avi"
++    link = recording.parent / "link"
++    try:
++        link.symlink_to(recording, target_is_directory=True)
++    except OSError:
++        pytest.skip("This computer doesn't allow symbolic links.")
++    check_nothing_written(recording, FileExistsError, "same file", filenames=[str(movie), str(link / "0.avi")])
++
++
++def test_names_that_differ_only_by_case_stop_on_macos(recording, monkeypatch):
++    one_file(recording)
++    # Different movie types, so both originals can exist on any file system.
++    (recording / "A.avi").write_bytes((recording / "0.avi").read_bytes())
++    (recording / "a.mkv").write_bytes((recording / "0.avi").read_bytes())
++    manager = open_recording(recording)
++    monkeypatch.setattr(sys, "platform", "darwin")
++    names = [str(recording / "A.avi"), str(recording / "a.mkv")]
++    check_nothing_written(recording, FileExistsError, "same file", manager=manager, filenames=names)
++
++
++@pytest.mark.parametrize("newline", ["\n", "\r\n"])
++@pytest.mark.parametrize("layout", [one_file, two_files])
++def test_a_second_file_type_keeps_identical_metadata(recording, layout, newline):
++    folder = layout(recording)
++    manager = open_recording(recording)
++    manager.convert_ca_movies()
++    metadata = folder / "metaDataTif.json"
++    metadata.write_bytes(newline.join(metadata.read_text().splitlines()).encode())
++    before = files(recording)
++    manager.convert_ca_movies(new_file_type=".hdf5")
++    check_only_added(recording, before, folder / "0.hdf5")
++
++
++def test_different_existing_metadata_stops_and_says_what_to_do(recording):
++    one_file(recording)
++    manager = open_recording(recording)
++    manager.convert_ca_movies()
++    write_json(recording / "metaData.json", {**SESSION, "frameRate": 30})
++    error = check_nothing_written(recording, FileExistsError, "contents are different", new_file_type=".hdf5")
++    assert "metadata_convert=False" in str(error)
++
++    before = files(recording)
++    manager.convert_ca_movies(new_file_type=".hdf5", metadata_convert=False)
++    check_only_added(recording, before, recording / "0.hdf5")
++
++
++def test_an_existing_movie_error_does_not_suggest_skipping_metadata(recording):
++    (one_file(recording) / "0.tif").write_text("keep")
++    error = check_nothing_written(recording, FileExistsError, "0.tif")
++    assert "metadata_convert" not in str(error)
++
++
++def fail_to_load(monkeypatch, *names):
++    real_load = cm.load
++
++    def load(path, *args, **kwargs):
++        if Path(path).name in names:
++            raise OSError("cannot read")
++        return real_load(path, *args, **kwargs)
++
++    monkeypatch.setattr(cm, "load", load)
++
++
++def test_no_metadata_is_saved_when_every_movie_fails(recording, monkeypatch, capsys):
++    one_file(recording)
++    manager = open_recording(recording)
++    before = files(recording)
++    fail_to_load(monkeypatch, "0.avi")
++    manager.convert_ca_movies()
++    assert files(recording) == before
++    assert "No metadata was saved" in capsys.readouterr().out
++
++
++def test_no_metadata_is_saved_when_joining_fails(recording, monkeypatch):
++    movie = str(one_file(recording) / "0.avi")
++    manager = open_recording(recording)
++    before = files(recording)
++
++    def fail(*args, **kwargs):
++        raise OSError("cannot read")
++
++    monkeypatch.setattr(cm, "load_movie_chain", fail)
++    manager.convert_ca_movies(filenames=[movie], join_movies=True)
++    assert files(recording) == before
++
++
++def test_metadata_is_saved_when_one_movie_converts(recording, monkeypatch):
++    one_file(recording)
++    write_movie(recording / "1.avi", offset=5)
++    manager = open_recording(recording)
++    before = files(recording)
++    fail_to_load(monkeypatch, "0.avi")
++    manager.convert_ca_movies()
++    check_only_added(recording, before, recording / "1.tif", recording / "metaDataTif.json")
 +
 +
 +def test_short_names_are_found_in_the_miniscope_folder(recording):

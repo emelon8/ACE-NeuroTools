@@ -34,8 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and macOS. Metadata is saved separately as `metaDataTif.json`, with the recorded
   frame rate (including text such as `20FPS`) instead of an assumed 30 fps.
   Conversion now stops before saving anything if an output already exists, two
-  outputs have the same name, or the metadata can't be converted. This also
-  protects original movies when converting to the same file type. CaImAn chooses
+  outputs are the same file, or the metadata can't be converted. This also
+  protects original movies when converting to the same file type. Identical
+  existing metadata is kept, so you can convert to more than one file type. If
+  every movie fails, no metadata is saved. CaImAn chooses
   `.mmap` names when it saves, so they can't be checked first. ONIX movies now
   convert without a metadata error. Analysis code is unchanged, but check the
   metadata of recordings converted with earlier versions.

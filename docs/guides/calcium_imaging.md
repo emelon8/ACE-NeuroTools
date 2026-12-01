@@ -173,13 +173,19 @@ without converting anything if:
 
 - **An output file already exists.** This includes converting a movie to the type
   it already is. To convert again, first move or rename the earlier output files.
-- **Two outputs would have the same name.**
+  You can still convert to another file type: ACE keeps the existing
+  `metaDataTif.json` if its contents are the same. If they're different, move or
+  rename it, or pass `metadata_convert=False`.
+- **Two outputs would be the same file,** even if their paths are written
+  differently. On Windows and macOS, this includes names that differ only by
+  uppercase and lowercase letters.
 - **The metadata can't be converted.** Fix it, or pass `metadata_convert=False`
   to convert only the movies.
 
 ACE can't check `.mmap` names first because CaImAn chooses them when it saves. An
 existing `.mmap` output can be replaced. If a movie can't be read or saved,
-ACE reports the error, but any other movies and the metadata can still be saved.
+ACE reports the error and continues. If at least one movie is converted, the
+metadata is saved too. If every movie fails, it isn't.
 
 **If you used an earlier version on Linux or macOS:** compare each converted
 recording's `metaData.json` with a backup. The metadata step could replace the

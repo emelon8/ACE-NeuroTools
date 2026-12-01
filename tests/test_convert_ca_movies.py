@@ -7,6 +7,8 @@ operating system's own separator, so macOS and Linux use ``/``.
 from __future__ import annotations
 
 import json
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -85,8 +87,8 @@ def check_only_added(recording, before, *added):
     assert set(after) - set(before) == {path.relative_to(recording) for path in added}
 
 
-def check_nothing_written(recording, error, match, **options):
-    manager = open_recording(recording)
+def check_nothing_written(recording, error, match, manager=None, **options):
+    manager = manager or open_recording(recording)
     before = files(recording)
     with pytest.raises(error, match=match) as caught:
         manager.convert_ca_movies(**options)
@@ -160,19 +162,12 @@ def test_converting_to_the_same_type_never_replaces_the_movie(recording, join):
     check_nothing_written(recording, FileExistsError, "0.avi", **options)
 
 
-def test_a_loaded_movie_never_replaces_its_original(recording, monkeypatch):
+def test_a_loaded_movie_never_replaces_its_original(recording):
     one_file(recording)
-    real_open = open_recording
+    manager = open_recording(recording)
+    manager.movie = cm.load(str(recording / "0.avi"))
+    check_nothing_written(recording, FileExistsError, "0.avi", manager=manager, new_file_type=".avi")
 
-    def with_movie(folder):
-        manager = real_open(folder)
-        manager.movie = cm.load(str(folder / "0.avi"))
-        return manager
-
-    monkeypatch.setitem(globals(), "open_recording", with_movie)
-    check_nothing_written(recording, FileExistsError, "0.avi", new_file_type=".avi")
-
-    manager = with_movie(recording)
     before = files(recording)
     manager.convert_ca_movies()
     check_only_added(recording, before, recording / "0.tif", recording / "metaDataTif.json")
@@ -187,7 +182,111 @@ def test_one_existing_output_stops_every_movie(recording):
 
 def test_movies_that_would_share_an_output_stop(recording):
     movie = str(one_file(recording) / "0.avi")
-    check_nothing_written(recording, FileExistsError, "same name", filenames=[movie, movie])
+    check_nothing_written(recording, FileExistsError, "same file", filenames=[movie, movie])
+
+
+def test_different_paths_to_one_output_stop(recording, monkeypatch):
+    movie = one_file(recording) / "0.avi"
+    monkeypatch.chdir(recording.parent)
+    names = [str(Path("raw") / "0.avi"), str(movie)]
+    check_nothing_written(recording, FileExistsError, "same file", filenames=names, metadata_convert=False)
+
+
+def test_a_linked_folder_to_one_output_stops(recording):
+    movie = one_file(recording) / "0.avi"
+    link = recording.parent / "link"
+    try:
+        link.symlink_to(recording, target_is_directory=True)
+    except OSError:
+        pytest.skip("This computer doesn't allow symbolic links.")
+    check_nothing_written(recording, FileExistsError, "same file", filenames=[str(movie), str(link / "0.avi")])
+
+
+def test_names_that_differ_only_by_case_stop_on_macos(recording, monkeypatch):
+    one_file(recording)
+    # Different movie types, so both originals can exist on any file system.
+    (recording / "A.avi").write_bytes((recording / "0.avi").read_bytes())
+    (recording / "a.mkv").write_bytes((recording / "0.avi").read_bytes())
+    manager = open_recording(recording)
+    monkeypatch.setattr(sys, "platform", "darwin")
+    names = [str(recording / "A.avi"), str(recording / "a.mkv")]
+    check_nothing_written(recording, FileExistsError, "same file", manager=manager, filenames=names)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("layout", [one_file, two_files])
+def test_a_second_file_type_keeps_identical_metadata(recording, layout, newline):
+    folder = layout(recording)
+    manager = open_recording(recording)
+    manager.convert_ca_movies()
+    metadata = folder / "metaDataTif.json"
+    metadata.write_bytes(newline.join(metadata.read_text().splitlines()).encode())
+    before = files(recording)
+    manager.convert_ca_movies(new_file_type=".hdf5")
+    check_only_added(recording, before, folder / "0.hdf5")
+
+
+def test_different_existing_metadata_stops_and_says_what_to_do(recording):
+    one_file(recording)
+    manager = open_recording(recording)
+    manager.convert_ca_movies()
+    write_json(recording / "metaData.json", {**SESSION, "frameRate": 30})
+    error = check_nothing_written(recording, FileExistsError, "contents are different", new_file_type=".hdf5")
+    assert "metadata_convert=False" in str(error)
+
+    before = files(recording)
+    manager.convert_ca_movies(new_file_type=".hdf5", metadata_convert=False)
+    check_only_added(recording, before, recording / "0.hdf5")
+
+
+def test_an_existing_movie_error_does_not_suggest_skipping_metadata(recording):
+    (one_file(recording) / "0.tif").write_text("keep")
+    error = check_nothing_written(recording, FileExistsError, "0.tif")
+    assert "metadata_convert" not in str(error)
+
+
+def fail_to_load(monkeypatch, *names):
+    real_load = cm.load
+
+    def load(path, *args, **kwargs):
+        if Path(path).name in names:
+            raise OSError("cannot read")
+        return real_load(path, *args, **kwargs)
+
+    monkeypatch.setattr(cm, "load", load)
+
+
+def test_no_metadata_is_saved_when_every_movie_fails(recording, monkeypatch, capsys):
+    one_file(recording)
+    manager = open_recording(recording)
+    before = files(recording)
+    fail_to_load(monkeypatch, "0.avi")
+    manager.convert_ca_movies()
+    assert files(recording) == before
+    assert "No metadata was saved" in capsys.readouterr().out
+
+
+def test_no_metadata_is_saved_when_joining_fails(recording, monkeypatch):
+    movie = str(one_file(recording) / "0.avi")
+    manager = open_recording(recording)
+    before = files(recording)
+
+    def fail(*args, **kwargs):
+        raise OSError("cannot read")
+
+    monkeypatch.setattr(cm, "load_movie_chain", fail)
+    manager.convert_ca_movies(filenames=[movie], join_movies=True)
+    assert files(recording) == before
+
+
+def test_metadata_is_saved_when_one_movie_converts(recording, monkeypatch):
+    one_file(recording)
+    write_movie(recording / "1.avi", offset=5)
+    manager = open_recording(recording)
+    before = files(recording)
+    fail_to_load(monkeypatch, "0.avi")
+    manager.convert_ca_movies()
+    check_only_added(recording, before, recording / "1.tif", recording / "metaDataTif.json")
 
 
 def test_short_names_are_found_in_the_miniscope_folder(recording):

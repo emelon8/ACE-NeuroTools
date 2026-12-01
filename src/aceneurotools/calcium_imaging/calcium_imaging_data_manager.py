@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, TypeVar, cast
@@ -226,13 +227,16 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
         If 'metadata_convert' is True, each metaData.json that has an animalID is also combined with
         the one in its Miniscope folder, if there is one, and saved as metaDataTif.json next to the
         miniscope's file. Recordings without such a file, such as ONIX, only have their movies converted.
+        An existing metaDataTif.json is kept if its contents are the same, so a recording can be
+        converted to more than one type. No metadata is saved if every movie fails.
 
         Original files are never changed. Metadata and output names are checked before anything is
         written, except '.mmap' names, which CaImAn chooses when it saves. An existing '.mmap' output
         can be replaced.
 
         Raises:
-            FileExistsError: An output file already exists, or two outputs have the same name.
+            FileExistsError: An output file already exists (except identical metadata), or two outputs
+                are the same file.
             DataFormatError: The metadata can't be converted, for example because frameRate is missing.
         """
         print("Converting movies...")
@@ -259,12 +263,26 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
             outputs = [f"{os.path.splitext(filename)[0]}{new_file_type}" for filename in filenames_list]
         outputs = [cm.paths.fn_relocated(output) for output in outputs]  # where CaImAn will save each movie
         metadata_outputs = self._convert_metadata() if metadata_convert else {}
-        outputs.extend(str(path) for path in metadata_outputs)
-        for output in outputs:
+        # Keep identical metadata from an earlier conversion, for example to another file type.
+        metadata_outputs = {
+            path: contents for path, contents in metadata_outputs.items()
+            if not (path.is_file() and path.read_bytes().splitlines() == contents.encode().splitlines())
+        }
+        seen: set[str] = set()
+        for output in [*outputs, *map(str, metadata_outputs)]:
             if os.path.lexists(output):
-                raise FileExistsError(f"Nothing was converted because this file already exists: {output}")
-            if outputs.count(output) > 1:
-                raise FileExistsError(f"Nothing was converted because two outputs have the same name: {output}")
+                message = f"Nothing was converted because this file already exists: {output}"
+                if output not in outputs:
+                    message += " (its contents are different). Pass metadata_convert=False to convert only the movies."
+                raise FileExistsError(message)
+            # Different paths can be the same file. normcase only ignores case on Windows,
+            # but macOS usually ignores it too.
+            same_file = os.path.normcase(os.path.realpath(output))
+            if sys.platform == 'darwin':
+                same_file = same_file.casefold()
+            if same_file in seen:
+                raise FileExistsError(f"Nothing was converted because two outputs are the same file: {output}")
+            seen.add(same_file)
 
         # If self.movie exists and no filenames were explicitly provided, use the existing movie.
         if use_loaded_movie:
@@ -291,9 +309,12 @@ class CalciumImagingDataManager(ExperimentDataManager, ABC):
                         print(f"Error converting movie '{filename}': {e}")
                         error_videos.append(filename)
 
-        for path, contents in metadata_outputs.items():
-            with open(path, 'x') as file:  # 'x' never replaces a file
-                file.write(contents)
+        if len(error_videos) < len(filenames_list):
+            for path, contents in metadata_outputs.items():
+                with open(path, 'x') as file:  # 'x' never replaces a file
+                    file.write(contents)
+        elif metadata_outputs:
+            print("No metadata was saved because no movies were converted.")
 
         if error_videos:
             print(f"ERRORS with: {error_videos}")
